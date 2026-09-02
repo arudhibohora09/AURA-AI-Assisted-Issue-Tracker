@@ -1,0 +1,73 @@
+import { createHmac, timingSafeEqual } from 'crypto';
+import type { GetServerSidePropsContext } from 'next';
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { prisma } from '@/lib/prisma';
+import type { User } from '@prisma/client';
+
+const COOKIE_NAME = 'session';
+
+function getSecret(): string {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) {
+    throw new Error('SESSION_SECRET is not set. Add it to your .env file.');
+  }
+  return secret;
+}
+
+function sign(userId: string): string {
+  const signature = createHmac('sha256', getSecret()).update(userId).digest('hex');
+  return `${userId}.${signature}`;
+}
+
+function verify(cookieValue: string): string | null {
+  const separatorIndex = cookieValue.lastIndexOf('.');
+  if (separatorIndex === -1) return null;
+
+  const userId = cookieValue.slice(0, separatorIndex);
+  const signature = cookieValue.slice(separatorIndex + 1);
+  const expected = createHmac('sha256', getSecret()).update(userId).digest('hex');
+
+  const signatureBuf = Buffer.from(signature);
+  const expectedBuf = Buffer.from(expected);
+  if (signatureBuf.length !== expectedBuf.length || !timingSafeEqual(signatureBuf, expectedBuf)) {
+    return null;
+  }
+  return userId;
+}
+
+export function setSessionCookie(res: NextApiResponse, userId: string) {
+  const value = sign(userId);
+  const maxAge = 60 * 60 * 24 * 30;
+  res.setHeader(
+    'Set-Cookie',
+    `${COOKIE_NAME}=${value}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}`
+  );
+}
+
+export function clearSessionCookie(res: NextApiResponse) {
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`);
+}
+
+async function loadUser(userId: string | null): Promise<User | null> {
+  if (!userId) return null;
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user || !user.isActive) return null;
+  return user;
+}
+
+export async function getCurrentUser(req: NextApiRequest): Promise<User | null> {
+  const cookieValue = req.cookies[COOKIE_NAME];
+  if (!cookieValue) return null;
+  return loadUser(verify(cookieValue));
+}
+
+export async function requireUser(
+  context: GetServerSidePropsContext
+): Promise<{ user: User } | { redirect: { destination: string; permanent: false } }> {
+  const cookieValue = context.req.cookies[COOKIE_NAME];
+  const user = await loadUser(cookieValue ? verify(cookieValue) : null);
+  if (!user) {
+    return { redirect: { destination: '/login', permanent: false } };
+  }
+  return { user };
+}

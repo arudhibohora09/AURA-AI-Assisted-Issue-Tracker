@@ -1,0 +1,33 @@
+:root {
+  --font-heading: 'Sora', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --brand-primary: #d97706;
+  --brand-primary-dark: #b45309;
+  --brand-ink: #1e2340;
+  --brand-cream: #fff8ec;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  color: var(--brand-ink);
+  background: #f7f5f2;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-heading);
+}
+
+a {
+  color: var(--brand-primary-dark);
+}
+
+button {
+  font-family: var(--font-body);
+}

@@ -1,0 +1,227 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  ADMIN
+  PROJECT_MANAGER
+  DEVELOPER
+  QA
+}
+
+enum TaskStatus {
+  BACKLOG
+  TASK_BREAKDOWN
+  REVERTED
+  TODO
+  IN_PROGRESS
+  TESTING_IN_DEVELOPMENT
+  READY_FOR_STAGING
+  READY_FOR_TESTING
+  QA_TESTING
+  VERIFICATION
+  COMPLETED
+}
+
+enum TaskPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum TaskType {
+  FEATURE
+  BUG_FIXES
+  MISCELLANEOUS
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum NotificationType {
+  MENTION
+  ASSIGNMENT
+  STATUS_CHANGE
+  COMMENT
+}
+
+model User {
+  id           String    @id @default(cuid())
+  name         String
+  email        String    @unique
+  passwordHash String
+  role         UserRole  @default(DEVELOPER)
+  isActive     Boolean   @default(true)
+  avatarUrl    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  createdTasks     Task[]            @relation("TaskCreatedBy")
+  assignments      TaskAssignee[]
+  statusChanges    TaskStatusEvent[]
+  timeLogs         TimeLogEntry[]
+  comments         Comment[]
+  projectMessages  ProjectMessage[]
+  notifications    Notification[]
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  message   String
+  link      String
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model Project {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  clientName  String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tags     Tag[]
+  tasks    Task[]
+  messages ProjectMessage[]
+}
+
+model Tag {
+  id        String   @id @default(cuid())
+  name      String
+  projectId String
+  createdAt DateTime @default(now())
+
+  project Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   TaskTag[]
+
+  @@unique([projectId, name])
+}
+
+model Task {
+  id               String       @id @default(cuid())
+  projectId        String
+  name             String
+  description      String
+  rawDescription   String?
+  status           TaskStatus   @default(BACKLOG)
+  priority         TaskPriority @default(NORMAL)
+  taskType         TaskType     @default(FEATURE)
+  deadline         DateTime?
+  estimatedMinutes Int?
+  isHalted         Boolean      @default(false)
+  riskLevel        RiskLevel?
+  aiSummary        String?
+  createdById      String
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  project      Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy    User              @relation("TaskCreatedBy", fields: [createdById], references: [id])
+  tags         TaskTag[]
+  assignees    TaskAssignee[]
+  statusEvents TaskStatusEvent[]
+  subtasks     Subtask[]
+  timeLogs     TimeLogEntry[]
+  comments     Comment[]
+}
+
+model Subtask {
+  id        String   @id @default(cuid())
+  taskId    String
+  title     String
+  isDone    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+}
+
+model TimeLogEntry {
+  id       String   @id @default(cuid())
+  taskId   String
+  userId   String
+  minutes  Int
+  note     String?
+  loggedAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  taskId    String
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id])
+}
+
+model ProjectMessage {
+  id               String   @id @default(cuid())
+  projectId        String
+  authorId         String
+  body             String
+  mentionedUserIds String[]
+  createdAt        DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorId], references: [id])
+
+  @@index([projectId, createdAt])
+}
+
+model TaskStatusEvent {
+  id          String     @id @default(cuid())
+  taskId      String
+  fromStatus  TaskStatus?
+  toStatus    TaskStatus
+  changedById String
+  changedAt   DateTime   @default(now())
+  note        String?
+
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  changedBy User @relation(fields: [changedById], references: [id])
+
+  @@index([taskId, changedAt])
+}
+
+model TaskTag {
+  id     String @id @default(cuid())
+  taskId String
+  tagId  String
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, tagId])
+}
+
+model TaskAssignee {
+  id     String @id @default(cuid())
+  taskId String
+  userId String
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, userId])
+}
