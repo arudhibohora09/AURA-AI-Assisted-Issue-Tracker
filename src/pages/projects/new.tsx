@@ -52,7 +52,7 @@ export default function NewProject({ currentUser }: Props) {
   return (
     <AppShell currentUser={currentUser}>
       <div style={{ maxWidth: 480 }}>
-        <Link href="/projects" style={{ color: COLORS.primaryDark, fontSize: 13 }}>
+        <Link href="/projects" style={{ color: COLORS.primaryDark, fontSize: 13 }} title="Back to all projects">
           ← All projects
         </Link>
         <h1 style={{ color: COLORS.ink, marginTop: 4 }}>New Project</h1>
@@ -81,7 +81,7 @@ export default function NewProject({ currentUser }: Props) {
             />
           </label>
           <div>
-            <button type="submit" style={buttonStyle} disabled={submitting}>
+            <button type="submit" style={buttonStyle} disabled={submitting} title="Create this project">
               {submitting ? 'Creating…' : 'Create Project'}
             </button>
           </div>

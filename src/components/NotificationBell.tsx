@@ -5,7 +5,7 @@ import { COLORS } from '@/lib/theme';
 
 type NotificationRow = {
   id: string;
-  type: 'MENTION' | 'ASSIGNMENT' | 'STATUS_CHANGE' | 'COMMENT';
+  type: 'MENTION' | 'ASSIGNMENT' | 'STATUS_CHANGE' | 'COMMENT' | 'REMINDER';
   message: string;
   link: string;
   isRead: boolean;
@@ -45,7 +45,9 @@ export default function NotificationBell() {
 
   useEffect(() => {
     refresh();
-    const interval = setInterval(refresh, POLL_MS);
+    const interval = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, POLL_MS);
     return () => clearInterval(interval);
   }, []);
 
@@ -71,7 +73,7 @@ export default function NotificationBell() {
 
   return (
     <div ref={containerRef} style={{ position: 'relative' }}>
-      <button style={bellButtonStyle} onClick={() => setOpen((o) => !o)} aria-label="Notifications">
+      <button style={bellButtonStyle} onClick={() => setOpen((o) => !o)} aria-label="Notifications" title="Open notifications">
         🔔
         {unreadCount > 0 && <span style={badgeStyle}>{unreadCount > 9 ? '9+' : unreadCount}</span>}
       </button>
@@ -80,14 +82,19 @@ export default function NotificationBell() {
           <div style={dropdownHeaderStyle}>
             <strong>Notifications</strong>
             {unreadCount > 0 && (
-              <button style={markReadStyle} onClick={markAllRead}>
+              <button style={markReadStyle} onClick={markAllRead} title="Mark all notifications as read">
                 Mark all read
               </button>
             )}
           </div>
           <div style={{ maxHeight: 360, overflowY: 'auto' }}>
             {notifications.map((n) => (
-              <button key={n.id} style={notifRowStyle(n.isRead)} onClick={() => openNotification(n)}>
+              <button
+                key={n.id}
+                style={notifRowStyle(n.isRead)}
+                onClick={() => openNotification(n)}
+                title={`Open: ${n.message}`}
+              >
                 <div style={{ fontSize: 13 }}>{n.message}</div>
                 <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>{timeAgo(n.createdAt)}</div>
               </button>
@@ -116,8 +123,8 @@ const badgeStyle: CSSProperties = {
   position: 'absolute',
   top: 0,
   right: 0,
-  background: COLORS.danger,
-  color: '#fff',
+  background: COLORS.mint,
+  color: COLORS.ink,
   fontSize: 10,
   fontWeight: 700,
   borderRadius: 8,

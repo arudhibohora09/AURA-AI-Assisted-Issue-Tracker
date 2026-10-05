@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'crypto';
+import bcrypt from 'bcryptjs';
 import type { GetServerSidePropsContext } from 'next';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { prisma } from '@/lib/prisma';
@@ -61,6 +62,32 @@ export async function getCurrentUser(req: NextApiRequest): Promise<User | null> 
   return loadUser(verify(cookieValue));
 }
 
+/**
+ * The admin/admin shortcut — works on both the staff and business login screens,
+ * bootstrapping the shared admin account on first use.
+ */
+export async function bootstrapAdmin(): Promise<User> {
+  let admin = await prisma.user.findUnique({ where: { email: 'admin' } });
+  if (!admin) {
+    admin = await prisma.user.create({
+      data: {
+        name: 'Admin',
+        email: 'admin',
+        passwordHash: await bcrypt.hash('admin', 10),
+        role: 'ADMIN',
+        isActive: true,
+      },
+    });
+  }
+  return admin;
+}
+
+/** True for internal staff roles; false for business/client accounts. */
+export function isStaff(role: string): boolean {
+  return role !== 'CLIENT';
+}
+
+/** Guards the internal (staff) app. Client accounts are bounced to their own portal. */
 export async function requireUser(
   context: GetServerSidePropsContext
 ): Promise<{ user: User } | { redirect: { destination: string; permanent: false } }> {
@@ -68,6 +95,28 @@ export async function requireUser(
   const user = await loadUser(cookieValue ? verify(cookieValue) : null);
   if (!user) {
     return { redirect: { destination: '/login', permanent: false } };
+  }
+  if (!isStaff(user.role)) {
+    return { redirect: { destination: '/business', permanent: false } };
+  }
+  return { user };
+}
+
+/**
+ * Guards the business/client portal. Client accounts always belong here; ADMIN is
+ * let in too (a shared super-account with a foot in both modules, by request) —
+ * every other staff role is bounced to the internal app.
+ */
+export async function requireClient(
+  context: GetServerSidePropsContext
+): Promise<{ user: User } | { redirect: { destination: string; permanent: false } }> {
+  const cookieValue = context.req.cookies[COOKIE_NAME];
+  const user = await loadUser(cookieValue ? verify(cookieValue) : null);
+  if (!user) {
+    return { redirect: { destination: '/business/login', permanent: false } };
+  }
+  if (isStaff(user.role) && user.role !== 'ADMIN') {
+    return { redirect: { destination: '/dashboard', permanent: false } };
   }
   return { user };
 }

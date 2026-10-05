@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { RiskLevel } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import { getOpenAiClient, isOpenAiConfigured } from '@/lib/openai';
+import { AI_MODEL, getOpenAiClient, isOpenAiConfigured } from '@/lib/openai';
 
 const VALID_RISK_LEVELS = new Set<string>(Object.values(RiskLevel));
 
@@ -28,7 +28,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   try {
     const client = getOpenAiClient();
     const completion = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
+      model: AI_MODEL,
       temperature: 0.2,
       response_format: { type: 'json_object' },
       messages: [

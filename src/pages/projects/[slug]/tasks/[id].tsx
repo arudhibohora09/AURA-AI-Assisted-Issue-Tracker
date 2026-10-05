@@ -1,13 +1,25 @@
 import type { GetServerSideProps } from 'next';
 import type { CSSProperties, FormEvent } from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { TaskStatus } from '@prisma/client';
+import { useRouter } from 'next/router';
+import { AttachmentKind, DeployTarget, RiskLevel, TaskPriority, TaskStatus, TaskType } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/auth';
 import { ALL_STATUSES, STATUS_LABELS } from '@/lib/statusFlow';
+import { renderDescriptionHtml } from '@/lib/richText';
+import { formatFileSize, iconForKind, kindForFile } from '@/lib/attachments';
+import { getActivePresence } from '@/lib/presence';
 import { COLORS } from '@/lib/theme';
 import AppShell from '@/components/AppShell';
+import RichTextEditor from '@/components/RichTextEditor';
+import AssigneeDropdown from '@/components/AssigneeDropdown';
+import StatusDot from '@/components/StatusDot';
+import { useTaskPresence } from '@/hooks/useTaskPresence';
+import type { PresenceHolder } from '@/hooks/useProjectPresenceSocket';
+import { TASK_TYPES, TYPE_LABELS } from '@/lib/taskTypes';
+import { useFormatDate } from '@/hooks/useCalendarMode';
+import DateInput from '@/components/DateInput';
 
 type HistoryEntry = {
   id: string;
@@ -18,15 +30,35 @@ type HistoryEntry = {
   note: string | null;
 };
 
-type SubtaskRow = { id: string; title: string; isDone: boolean };
+type SubtaskRow = {
+  id: string;
+  name: string;
+  status: TaskStatus;
+  priority: string;
+  taskType: string;
+  assignees: string[];
+};
 type TimeLogRow = { id: string; minutes: number; note: string | null; loggedAt: string; userName: string };
 type CommentRow = { id: string; body: string; createdAt: string; authorName: string };
 
+type UserOption = { id: string; name: string };
+type SprintOption = { id: string; name: string };
+type AttachmentRow = {
+  id: string;
+  kind: AttachmentKind;
+  url: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  caption: string | null;
+};
+
 type Props = {
-  currentUser: { name: string; role: string };
-  project: { slug: string; name: string };
+  currentUser: { id: string; name: string; role: string };
+  project: { slug: string; name: string; clientName: string };
   task: {
     id: string;
+    number: number;
     name: string;
     description: string;
     rawDescription: string | null;
@@ -35,17 +67,27 @@ type Props = {
     taskType: string;
     isHalted: boolean;
     riskLevel: string | null;
+    storyPoints: number | null;
+    deployTarget: string | null;
     aiSummary: string | null;
     deadline: string | null;
     estimatedMinutes: number | null;
     createdAt: string;
     createdByName: string;
     assignees: string[];
+    assigneeIds: string[];
+    attachments: AttachmentRow[];
+    parentTask: { id: string; name: string } | null;
+    sprintId: string | null;
+    sprintName: string | null;
   };
   history: HistoryEntry[];
   subtasks: SubtaskRow[];
   timeLogs: TimeLogRow[];
   comments: CommentRow[];
+  users: UserOption[];
+  sprints: SprintOption[];
+  initialHolder: PresenceHolder;
 };
 
 export const getServerSideProps: GetServerSideProps<Props> = async (context) => {
@@ -65,19 +107,32 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       createdBy: true,
       assignees: { include: { user: true } },
       statusEvents: { orderBy: { changedAt: 'asc' }, include: { changedBy: true } },
-      subtasks: { orderBy: { createdAt: 'asc' } },
+      subtasks: { orderBy: { createdAt: 'asc' }, include: { assignees: { include: { user: true } } } },
+      parentTask: true,
       timeLogs: { orderBy: { loggedAt: 'asc' }, include: { user: true } },
       comments: { orderBy: { createdAt: 'asc' }, include: { author: true } },
+      attachments: { orderBy: { createdAt: 'asc' } },
+      sprint: true,
     },
   });
   if (!task) return { notFound: true };
 
+  const [users, sprints] = await Promise.all([
+    prisma.user.findMany({ where: { isActive: true, role: { not: 'CLIENT' } }, orderBy: { name: 'asc' } }),
+    prisma.sprint.findMany({ where: { projectId: project.id }, orderBy: { startDate: 'desc' }, select: { id: true, name: true } }),
+  ]);
+  const presenceMap = await getActivePresence([task.id]);
+
   return {
     props: {
-      currentUser: { name: session.user.name, role: session.user.role },
-      project: { slug: project.slug, name: project.name },
+      currentUser: { id: session.user.id, name: session.user.name, role: session.user.role },
+      project: { slug: project.slug, name: project.name, clientName: project.clientName },
+      users: users.map((u) => ({ id: u.id, name: u.name })),
+      sprints,
+      initialHolder: presenceMap.get(task.id) ?? null,
       task: {
         id: task.id,
+        number: task.number,
         name: task.name,
         description: task.description,
         rawDescription: task.rawDescription,
@@ -86,12 +141,27 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         taskType: task.taskType,
         isHalted: task.isHalted,
         riskLevel: task.riskLevel,
+        storyPoints: task.storyPoints,
+        deployTarget: task.deployTarget,
         aiSummary: task.aiSummary,
         deadline: task.deadline ? task.deadline.toISOString() : null,
         estimatedMinutes: task.estimatedMinutes,
         createdAt: task.createdAt.toISOString(),
         createdByName: task.createdBy.name,
         assignees: task.assignees.map((a) => a.user.name),
+        assigneeIds: task.assignees.map((a) => a.userId),
+        attachments: task.attachments.map((a) => ({
+          id: a.id,
+          kind: a.kind,
+          url: `/api/uploads/${a.storagePath}`,
+          filename: a.filename,
+          mimeType: a.mimeType,
+          sizeBytes: a.sizeBytes,
+          caption: a.caption,
+        })),
+        parentTask: task.parentTask ? { id: task.parentTask.id, name: task.parentTask.name } : null,
+        sprintId: task.sprintId,
+        sprintName: task.sprint?.name ?? null,
       },
       history: task.statusEvents.map((e) => ({
         id: e.id,
@@ -101,7 +171,14 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         changedByName: e.changedBy.name,
         note: e.note,
       })),
-      subtasks: task.subtasks.map((s) => ({ id: s.id, title: s.title, isDone: s.isDone })),
+      subtasks: task.subtasks.map((s) => ({
+        id: s.id,
+        name: s.name,
+        status: s.status,
+        priority: s.priority,
+        taskType: s.taskType,
+        assignees: s.assignees.map((a) => a.user.name),
+      })),
       timeLogs: task.timeLogs.map((t) => ({
         id: t.id,
         minutes: t.minutes,
@@ -119,25 +196,68 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   };
 };
 
+const PRIORITIES: TaskPriority[] = ['LOW', 'NORMAL', 'HIGH', 'URGENT'];
+const SEVERITIES: RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+const DEPLOY_TARGETS: DeployTarget[] = ['STAGING', 'PRODUCTION'];
+const DEPLOY_TARGET_LABELS: Record<DeployTarget, string> = { STAGING: 'Staging', PRODUCTION: 'Production' };
+const PRIORITY_COLORS: Record<string, string> = { LOW: '#6B7280', NORMAL: '#0369A1', HIGH: '#B45309', URGENT: '#C0392B' };
+
+const TABS = ['Description', 'Sub tasks', 'Assignees', 'Status History', 'Time Log', 'Discussion', 'File'] as const;
+type Tab = (typeof TABS)[number];
+
+function canDeleteTicket(role: string) {
+  return role === 'ADMIN' || role === 'PROJECT_MANAGER';
+}
+
+function initials(name: string) {
+  return name.split(' ').map((p) => p[0]).slice(0, 2).join('').toUpperCase();
+}
+
 export default function TaskDetail({
   currentUser,
   project,
   task: initialTask,
-  history: initialHistory,
+  history,
   subtasks: initialSubtasks,
   timeLogs: initialTimeLogs,
   comments: initialComments,
+  users,
+  sprints,
+  initialHolder,
 }: Props) {
+  const fmt = useFormatDate();
+  const router = useRouter();
   const [task, setTask] = useState(initialTask);
-  const [history, setHistory] = useState(initialHistory);
   const [nextStatus, setNextStatus] = useState<TaskStatus>(initialTask.status);
   const [savingStatus, setSavingStatus] = useState(false);
-  const [aiLoading, setAiLoading] = useState<'summarize' | 'triage' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const { holder: presenceHolder, isHeldByOther } = useTaskPresence({
+    projectSlug: project.slug,
+    taskId: task.id,
+    currentUserId: currentUser.id,
+    initialHolder,
+  });
+
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState(initialTask.name);
+  const [editDescription, setEditDescription] = useState(initialTask.description);
+  const [editDescriptionResetKey, setEditDescriptionResetKey] = useState(0);
+  const [editPriority, setEditPriority] = useState(initialTask.priority as TaskPriority);
+  const [editTaskType, setEditTaskType] = useState(initialTask.taskType as TaskType);
+  const [editRiskLevel, setEditRiskLevel] = useState<RiskLevel | ''>((initialTask.riskLevel as RiskLevel) || '');
+  const [editDeployTarget, setEditDeployTarget] = useState<DeployTarget | ''>((initialTask.deployTarget as DeployTarget) || '');
+  const [editDeadline, setEditDeadline] = useState(initialTask.deadline ? initialTask.deadline.slice(0, 10) : '');
+  const [editSprintId, setEditSprintId] = useState(initialTask.sprintId ?? '');
+  const [editAssigneeIds, setEditAssigneeIds] = useState<string[]>(initialTask.assigneeIds);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const [attachments, setAttachments] = useState(initialTask.attachments);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
+
   const [subtasks, setSubtasks] = useState(initialSubtasks);
-  const [newSubtask, setNewSubtask] = useState('');
-  const [addingSubtask, setAddingSubtask] = useState(false);
 
   const [timeLogs, setTimeLogs] = useState(initialTimeLogs);
   const [logMinutes, setLogMinutes] = useState('');
@@ -148,45 +268,171 @@ export default function TaskDetail({
   const [newComment, setNewComment] = useState('');
   const [postingComment, setPostingComment] = useState(false);
 
-  async function addSubtask(e: FormEvent) {
-    e.preventDefault();
-    if (!newSubtask.trim()) return;
-    setAddingSubtask(true);
+  const [activeTab, setActiveTab] = useState<Tab>('Description');
+  const [quickAssigneeIds, setQuickAssigneeIds] = useState(initialTask.assigneeIds);
+  const [savingAssignees, setSavingAssignees] = useState(false);
+
+  // Next.js reuses this component instance when navigating between two tasks on this
+  // same page template (e.g. a subtask link), so local state must be re-synced from
+  // fresh props on every real navigation — useState's initial value only applies once.
+  useEffect(() => {
+    setTask(initialTask);
+    setNextStatus(initialTask.status);
+    setEditing(false);
+    setAttachments(initialTask.attachments);
+    setSubtasks(initialSubtasks);
+    setTimeLogs(initialTimeLogs);
+    setComments(initialComments);
+    setActiveTab('Description');
+    setQuickAssigneeIds(initialTask.assigneeIds);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTask.id]);
+
+  async function saveAssignees() {
+    setSavingAssignees(true);
     setError(null);
     try {
-      const res = await fetch(`/api/tasks/${task.id}/subtasks`, {
-        method: 'POST',
+      const res = await fetch(`/api/tasks/${task.id}`, {
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: newSubtask.trim() }),
+        body: JSON.stringify({ assigneeIds: quickAssigneeIds }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Failed to add subtask');
+        setError(data.error || 'Failed to update assignees');
         return;
       }
-      setSubtasks((prev) => [...prev, { id: data.subtask.id, title: data.subtask.title, isDone: false }]);
-      setNewSubtask('');
+      setTask((t) => ({ ...t, assignees: data.task.assignees, assigneeIds: data.task.assigneeIds }));
     } catch {
       setError('Network error');
     } finally {
-      setAddingSubtask(false);
+      setSavingAssignees(false);
     }
   }
 
-  async function toggleSubtask(id: string, isDone: boolean) {
-    setSubtasks((prev) => prev.map((s) => (s.id === id ? { ...s, isDone } : s)));
+  function startEdit() {
+    setEditName(task.name);
+    setEditDescription(task.description);
+    setEditDescriptionResetKey((k) => k + 1);
+    setEditPriority(task.priority as TaskPriority);
+    setEditTaskType(task.taskType as TaskType);
+    setEditRiskLevel((task.riskLevel as RiskLevel) || '');
+    setEditDeployTarget((task.deployTarget as DeployTarget) || '');
+    setEditDeadline(task.deadline ? task.deadline.slice(0, 10) : '');
+    setEditSprintId(task.sprintId ?? '');
+    setEditAssigneeIds(task.assigneeIds);
+    setEditing(true);
+  }
+
+  async function saveEdit(e: FormEvent) {
+    e.preventDefault();
+    const strippedDescription = editDescription.replace(/<[^>]+>/g, '').trim();
+    if (!editName.trim() || !strippedDescription) return;
+    setSavingEdit(true);
+    setError(null);
     try {
-      const res = await fetch(`/api/subtasks/${id}`, {
+      const res = await fetch(`/api/tasks/${task.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isDone }),
+        body: JSON.stringify({
+          name: editName.trim(),
+          description: editDescription,
+          priority: editPriority,
+          taskType: editTaskType,
+          riskLevel: editRiskLevel || null,
+          deployTarget: editDeployTarget || null,
+          deadline: editDeadline || null,
+          sprintId: editSprintId || null,
+          assigneeIds: editAssigneeIds,
+        }),
       });
+      const data = await res.json();
       if (!res.ok) {
-        setSubtasks((prev) => prev.map((s) => (s.id === id ? { ...s, isDone: !isDone } : s)));
-        setError('Failed to update subtask');
+        setError(data.error || 'Failed to update ticket');
+        return;
+      }
+      setTask((t) => ({
+        ...t,
+        name: data.task.name,
+        description: data.task.description,
+        priority: data.task.priority,
+        taskType: data.task.taskType,
+        riskLevel: data.task.riskLevel,
+        storyPoints: data.task.storyPoints,
+        deployTarget: data.task.deployTarget,
+        deadline: data.task.deadline,
+        sprintId: data.task.sprintId,
+        sprintName: sprints.find((s) => s.id === data.task.sprintId)?.name ?? null,
+        assignees: data.task.assignees,
+        assigneeIds: data.task.assigneeIds,
+      }));
+      setEditing(false);
+    } catch {
+      setError('Network error');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function uploadAttachments(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setUploadingAttachment(true);
+    setError(null);
+    try {
+      for (const file of Array.from(fileList)) {
+        const kind = kindForFile(file);
+        const form = new FormData();
+        form.append(kind, file, file.name);
+        const res = await fetch(`/api/tasks/${task.id}/attachments`, { method: 'POST', body: form });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error || `Failed to upload ${file.name}`);
+          continue;
+        }
+        setAttachments((prev) => [...prev, data.attachment]);
       }
     } catch {
-      setSubtasks((prev) => prev.map((s) => (s.id === id ? { ...s, isDone: !isDone } : s)));
+      setError('Network error');
+    } finally {
+      setUploadingAttachment(false);
+      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+    }
+  }
+
+  async function deleteTicket() {
+    if (!window.confirm(`Delete "${task.name}"? This can't be undone.`)) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/tasks/${task.id}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 204) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || 'Failed to delete ticket');
+        return;
+      }
+      router.push(task.parentTask ? `/projects/${project.slug}/tasks/${task.parentTask.id}` : `/projects/${project.slug}`);
+    } catch {
+      setError('Network error');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function toggleSubtaskDone(subtaskId: string, currentStatus: TaskStatus) {
+    const toStatus: TaskStatus = currentStatus === 'COMPLETED' ? 'BACKLOG' : 'COMPLETED';
+    setSubtasks((prev) => prev.map((s) => (s.id === subtaskId ? { ...s, status: toStatus } : s)));
+    try {
+      const res = await fetch(`/api/tasks/${subtaskId}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toStatus }),
+      });
+      if (!res.ok) {
+        setSubtasks((prev) => prev.map((s) => (s.id === subtaskId ? { ...s, status: currentStatus } : s)));
+        setError('Failed to update subtask status');
+      }
+    } catch {
+      setSubtasks((prev) => prev.map((s) => (s.id === subtaskId ? { ...s, status: currentStatus } : s)));
       setError('Network error');
     }
   }
@@ -259,17 +505,6 @@ export default function TaskDetail({
         return;
       }
       setTask((t) => ({ ...t, status: data.status }));
-      setHistory((h) => [
-        ...h,
-        {
-          id: `local-${Date.now()}`,
-          fromStatus: task.status,
-          toStatus: data.status,
-          changedAt: new Date().toISOString(),
-          changedByName: 'You',
-          note: null,
-        },
-      ]);
     } catch {
       setError('Network error');
     } finally {
@@ -277,39 +512,35 @@ export default function TaskDetail({
     }
   }
 
-  async function runAiAction(action: 'summarize' | 'triage') {
-    setAiLoading(action);
-    setError(null);
-    try {
-      const res = await fetch(`/api/tasks/${task.id}/${action}`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Something went wrong');
-        return;
-      }
-      setTask((t) => ({
-        ...t,
-        aiSummary: action === 'summarize' ? data.aiSummary : t.aiSummary,
-        riskLevel: action === 'triage' ? data.riskLevel : t.riskLevel,
-      }));
-    } catch {
-      setError('Network error');
-    } finally {
-      setAiLoading(null);
-    }
-  }
-
   return (
-    <AppShell currentUser={currentUser}>
-    <div style={{ maxWidth: 860 }}>
-      <Link href={`/projects/${project.slug}`} style={{ color: COLORS.primaryDark, fontSize: 13 }}>
-        ← {project.name}
+    <AppShell currentUser={currentUser} project={project}>
+    <div style={{ width: '100%' }}>
+      <Link
+        href={
+          task.parentTask
+            ? `/projects/${project.slug}/tasks/${task.parentTask.id}`
+            : task.sprintId
+              ? `/projects/${project.slug}/sprints/${task.sprintId}`
+              : `/projects/${project.slug}`
+        }
+        style={backLinkStyle}
+        title={
+          task.parentTask
+            ? `Back to ${task.parentTask.name}`
+            : task.sprintId
+              ? `Back to ${task.sprintName ?? 'the sprint'}`
+              : `Back to ${project.name}`
+        }
+      >
+        ← Back
       </Link>
-      <h1 style={{ marginBottom: 4, color: COLORS.ink }}>{task.name}</h1>
-      <p style={{ color: '#888', margin: 0, fontSize: 13 }}>
-        Created by {task.createdByName} on {new Date(task.createdAt).toLocaleString()}
-        {task.isHalted && <span style={haltedBadgeStyle}>Halted</span>}
-      </p>
+
+      {isHeldByOther && presenceHolder && (
+        <p style={presenceBannerStyle}>
+          👀 <strong>{presenceHolder.userName}</strong> already has this ticket open — consider picking a different one
+          to avoid working the same thing twice.
+        </p>
+      )}
 
       {error && (
         <p style={{ color: COLORS.danger, background: COLORS.dangerBg, padding: '8px 12px', borderRadius: 4 }}>
@@ -317,178 +548,563 @@ export default function TaskDetail({
         </p>
       )}
 
-      <section style={sectionStyle}>
-        <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', fontSize: 14 }}>
-          <div>
-            <strong>Priority</strong>
-            <div>{task.priority}</div>
+      {editing ? (
+        <form onSubmit={saveEdit} style={{ ...sectionStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <label style={editLabelStyle}>
+            Title
+            <input style={editInputStyle} value={editName} onChange={(e) => setEditName(e.target.value)} required />
+          </label>
+          <label style={editLabelStyle}>
+            Description
+            <RichTextEditor
+              initialValue={editDescription}
+              resetKey={editDescriptionResetKey}
+              onChange={setEditDescription}
+              minHeight={120}
+            />
+          </label>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+            <label style={{ ...editLabelStyle, flex: 1 }}>
+              Priority
+              <select
+                style={editInputStyle}
+                value={editPriority}
+                onChange={(e) => setEditPriority(e.target.value as TaskPriority)}
+                title="Choose priority"
+              >
+                {PRIORITIES.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ ...editLabelStyle, flex: 1 }}>
+              Type
+              <select
+                style={editInputStyle}
+                value={editTaskType}
+                onChange={(e) => setEditTaskType(e.target.value as TaskType)}
+                title="Choose ticket type"
+              >
+                {TASK_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {TYPE_LABELS[t]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ ...editLabelStyle, flex: 1 }}>
+              Severity
+              <select
+                style={editInputStyle}
+                value={editRiskLevel}
+                onChange={(e) => setEditRiskLevel(e.target.value as RiskLevel | '')}
+                title="Choose severity"
+              >
+                <option value="">—</option>
+                {SEVERITIES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ ...editLabelStyle, flex: 1 }}>
+              Deadline
+              <DateInput
+                style={editInputStyle}
+                value={editDeadline}
+                onChange={setEditDeadline}
+                title="Set the deadline for this ticket"
+              />
+            </label>
+            <label style={{ ...editLabelStyle, flex: 1 }}>
+              Deploy to
+              <select
+                style={editInputStyle}
+                value={editDeployTarget}
+                onChange={(e) => setEditDeployTarget(e.target.value as DeployTarget | '')}
+                title="Choose deploy target"
+              >
+                <option value="">—</option>
+                {DEPLOY_TARGETS.map((d) => (
+                  <option key={d} value={d}>
+                    {DEPLOY_TARGET_LABELS[d]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {sprints.length > 0 && (
+              <label style={{ ...editLabelStyle, flex: 1 }}>
+                Sprint
+                <select
+                  style={editInputStyle}
+                  value={editSprintId}
+                  onChange={(e) => setEditSprintId(e.target.value)}
+                  title="Assign this ticket to a sprint"
+                >
+                  <option value="">— No sprint —</option>
+                  {sprints.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
-          <div>
-            <strong>Type</strong>
-            <div>{task.taskType}</div>
+          <label style={editLabelStyle}>
+            Assignees
+            <AssigneeDropdown users={users} selectedIds={editAssigneeIds} onChange={setEditAssigneeIds} />
+          </label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="submit" style={primaryButtonStyle} disabled={savingEdit} title="Save changes to this ticket">
+              {savingEdit ? 'Saving…' : 'Save changes'}
+            </button>
+            <button type="button" style={secondaryButtonStyle} onClick={() => setEditing(false)} title="Cancel editing">
+              Cancel
+            </button>
           </div>
-          <div>
-            <strong>Deadline</strong>
-            <div>{task.deadline ? new Date(task.deadline).toLocaleDateString() : '—'}</div>
-          </div>
-          <div>
-            <strong>Assignees</strong>
-            <div>{task.assignees.join(', ') || 'Unassigned'}</div>
-          </div>
-          <div>
-            <strong>Risk</strong>
-            <div>{task.riskLevel || '—'}</div>
-          </div>
-          <div>
-            <strong>Time logged</strong>
-            <div>
-              {timeLogs.reduce((sum, t) => sum + t.minutes, 0)}m
-              {task.estimatedMinutes ? ` / ${task.estimatedMinutes}m est.` : ''}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section style={sectionStyle}>
-        <h2 style={h2Style}>Status</h2>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <select value={nextStatus} onChange={(e) => setNextStatus(e.target.value as TaskStatus)}>
-            {ALL_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {STATUS_LABELS[s]}
-              </option>
-            ))}
-          </select>
-          <button
-            style={secondaryButtonStyle}
-            disabled={savingStatus || nextStatus === task.status}
-            onClick={updateStatus}
-          >
-            {savingStatus ? 'Updating…' : 'Update status'}
-          </button>
-        </div>
-        <ul style={{ marginTop: 12, paddingLeft: 18, fontSize: 13, color: '#555' }}>
-          {[...history].reverse().map((h) => (
-            <li key={h.id}>
-              {h.fromStatus ? `${STATUS_LABELS[h.fromStatus]} → ` : 'Created in '}
-              {STATUS_LABELS[h.toStatus]} — {h.changedByName}, {new Date(h.changedAt).toLocaleString()}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section style={sectionStyle}>
-        <h2 style={h2Style}>Description</h2>
-        <p style={{ whiteSpace: 'pre-wrap' }}>{task.description}</p>
-        {task.rawDescription && (
-          <details style={{ marginTop: 8 }}>
-            <summary style={{ cursor: 'pointer', color: '#666', fontSize: 13 }}>Original reporter description</summary>
-            <p style={{ whiteSpace: 'pre-wrap', color: '#666' }}>{task.rawDescription}</p>
-          </details>
-        )}
-      </section>
-
-      <section style={sectionStyle}>
-        <h2 style={h2Style}>
-          Subtasks {subtasks.length > 0 && `(${subtasks.filter((s) => s.isDone).length}/${subtasks.length})`}
-        </h2>
-        <ul style={{ listStyle: 'none', padding: 0, margin: 0, fontSize: 14 }}>
-          {subtasks.map((s) => (
-            <li key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
-              <input type="checkbox" checked={s.isDone} onChange={(e) => toggleSubtask(s.id, e.target.checked)} />
-              <span style={{ textDecoration: s.isDone ? 'line-through' : 'none', color: s.isDone ? '#999' : 'inherit' }}>
-                {s.title}
+        </form>
+      ) : (
+        <>
+          <div style={detailHeaderStyle}>
+            <div style={{ minWidth: 0 }}>
+              <div style={dateRowStyle}>📅 {fmt(task.createdAt)}</div>
+              <h1 style={{ margin: '6px 0 4px', color: COLORS.ink, fontSize: 22 }}>
+                <span style={{ color: '#aaa', fontWeight: 400 }}>#{task.number}</span> {task.name}
+              </h1>
+              <p style={{ color: '#888', margin: '0 0 10px', fontSize: 13 }}>
+                {task.parentTask ? task.parentTask.name : project.name} · {STATUS_LABELS[task.status]}
+                {task.isHalted && <span style={haltedBadgeStyle}>Halted</span>}
+              </p>
+              <span style={{ ...priorityChipStyle, background: PRIORITY_COLORS[task.priority] ?? COLORS.ink }}>
+                {task.priority}
               </span>
-            </li>
-          ))}
-        </ul>
-        <form onSubmit={addSubtask} style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <input
-            style={smallInputStyle}
-            value={newSubtask}
-            onChange={(e) => setNewSubtask(e.target.value)}
-            placeholder="Add a subtask…"
-          />
-          <button type="submit" style={secondaryButtonStyle} disabled={addingSubtask}>
-            Add
-          </button>
-        </form>
-      </section>
-
-      <section style={sectionStyle}>
-        <h2 style={h2Style}>Time Log</h2>
-        <ul style={{ listStyle: 'none', padding: 0, margin: 0, fontSize: 13, color: '#555' }}>
-          {timeLogs.map((t) => (
-            <li key={t.id} style={{ padding: '3px 0' }}>
-              <strong style={{ color: COLORS.ink }}>{t.userName}</strong> logged {t.minutes}m
-              {t.note ? ` — ${t.note}` : ''} · {new Date(t.loggedAt).toLocaleString()}
-            </li>
-          ))}
-        </ul>
-        <form onSubmit={addTimeLog} style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <input
-            style={{ ...smallInputStyle, width: 90 }}
-            type="number"
-            min={1}
-            value={logMinutes}
-            onChange={(e) => setLogMinutes(e.target.value)}
-            placeholder="Minutes"
-          />
-          <input
-            style={smallInputStyle}
-            value={logNote}
-            onChange={(e) => setLogNote(e.target.value)}
-            placeholder="What did you work on? (optional)"
-          />
-          <button type="submit" style={secondaryButtonStyle} disabled={loggingTime}>
-            Log time
-          </button>
-        </form>
-      </section>
-
-      <section style={sectionStyle}>
-        <h2 style={h2Style}>Discussion</h2>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {comments.map((c) => (
-            <div key={c.id} style={{ fontSize: 14 }}>
-              <div style={{ fontSize: 12, color: '#888' }}>
-                <strong style={{ color: COLORS.ink }}>{c.authorName}</strong> · {new Date(c.createdAt).toLocaleString()}
-              </div>
-              <div style={{ whiteSpace: 'pre-wrap' }}>{c.body}</div>
+              {task.sprintName && (
+                <Link
+                  href={`/projects/${project.slug}/sprints`}
+                  style={sprintChipStyle}
+                  title={`Part of sprint: ${task.sprintName}`}
+                >
+                  🏁 {task.sprintName}
+                </Link>
+              )}
             </div>
-          ))}
-          {comments.length === 0 && <p style={{ color: '#aaa', fontSize: 13 }}>No comments yet.</p>}
-        </div>
-        <form onSubmit={addComment} style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-          <input
-            style={smallInputStyle}
-            value={newComment}
-            onChange={(e) => setNewComment(e.target.value)}
-            placeholder="Add a comment…"
-          />
-          <button type="submit" style={secondaryButtonStyle} disabled={postingComment}>
-            Post
-          </button>
-        </form>
-      </section>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10, flexShrink: 0 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <select
+                  style={editInputStyle}
+                  value={nextStatus}
+                  onChange={(e) => setNextStatus(e.target.value as TaskStatus)}
+                  title="Choose a new status for this ticket"
+                >
+                  {ALL_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {STATUS_LABELS[s]}
+                    </option>
+                  ))}
+                </select>
+                {nextStatus !== task.status && (
+                  <button style={primaryButtonStyle} disabled={savingStatus} onClick={updateStatus} title="Save the new status">
+                    {savingStatus ? 'Saving…' : 'Update'}
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 16 }}>
+                <MiniInfoCard label="Organization" value={project.clientName} />
+                <MiniInfoCard label="Owner" value={task.createdByName} />
+              </div>
+              {task.taskType !== 'CLIENT_CONCERN' && (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button style={secondaryButtonStyle} onClick={startEdit} title="Edit this ticket">
+                    Edit
+                  </button>
+                  {canDeleteTicket(currentUser.role) && (
+                    <button style={dangerButtonStyle} onClick={deleteTicket} disabled={deleting} title="Permanently delete this ticket">
+                      {deleting ? 'Deleting…' : 'Delete'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
 
-      <section style={sectionStyle}>
-        <h2 style={h2Style}>AI actions</h2>
-        <button style={secondaryButtonStyle} disabled={aiLoading === 'summarize'} onClick={() => runAiAction('summarize')}>
-          {aiLoading === 'summarize' ? 'Summarizing…' : 'Summarize'}
-        </button>{' '}
-        <button style={secondaryButtonStyle} disabled={aiLoading === 'triage'} onClick={() => runAiAction('triage')}>
-          {aiLoading === 'triage' ? 'Assessing…' : 'Assess Risk'}
-        </button>
-        {task.aiSummary && <p style={{ marginTop: 8 }}>{task.aiSummary}</p>}
-      </section>
+          <div style={tabBarStyle}>
+            {TABS.map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setActiveTab(tab)}
+                style={activeTab === tab ? tabActiveStyle : tabStyle}
+                title={`View ${tab} tab`}
+              >
+                {tab}
+                {tab === 'Discussion' && comments.length > 0 && <span style={tabBadgeStyle}>{comments.length}</span>}
+                {tab === 'File' && attachments.length > 0 && <span style={tabBadgeStyle}>{attachments.length}</span>}
+                {tab === 'Sub tasks' && subtasks.length > 0 && <span style={tabBadgeStyle}>{subtasks.length}</span>}
+              </button>
+            ))}
+          </div>
+
+          <div style={tabPanelStyle}>
+            {activeTab === 'Description' && (
+              <>
+                <div style={metaGridStyle}>
+                  <MetaField label="Type" value={task.taskType} />
+                </div>
+                <div style={descriptionBodyStyle}>
+                  <div dangerouslySetInnerHTML={{ __html: renderDescriptionHtml(task.description) }} />
+                  {task.rawDescription && (
+                    <details style={{ marginTop: 10 }}>
+                      <summary style={{ cursor: 'pointer', color: '#666', fontSize: 13 }}>Original reporter description</summary>
+                      <p style={{ whiteSpace: 'pre-wrap', color: '#666' }}>{task.rawDescription}</p>
+                    </details>
+                  )}
+                </div>
+              </>
+            )}
+
+            {activeTab === 'Sub tasks' && (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {subtasks.map((s) => (
+                    <div key={s.id} style={subtaskCardStyle}>
+                      <input
+                        type="checkbox"
+                        checked={s.status === 'COMPLETED'}
+                        onChange={() => toggleSubtaskDone(s.id, s.status)}
+                        style={{ marginTop: 3 }}
+                        title="Mark done / not done"
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <Link
+                          href={`/projects/${project.slug}/tasks/${s.id}`}
+                          style={{
+                            fontSize: 14,
+                            fontWeight: 600,
+                            color: s.status === 'COMPLETED' ? '#999' : COLORS.ink,
+                            textDecoration: s.status === 'COMPLETED' ? 'line-through' : 'none',
+                          }}
+                          title={`View subtask: ${s.name}`}
+                        >
+                          {s.name}
+                        </Link>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
+                          <StatusDot status={s.status} />
+                          <span style={{ fontSize: 11, color: '#999' }}>{s.priority}</span>
+                          <span style={{ fontSize: 11, color: '#999' }}>{s.taskType}</span>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex' }}>
+                        {s.assignees.slice(0, 3).map((name, i) => (
+                          <span key={name} style={{ ...miniAvatarStyle, marginLeft: i === 0 ? 0 : -6 }} title={name}>
+                            {initials(name)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {subtasks.length === 0 && <p style={{ color: '#aaa', fontSize: 13, margin: 0 }}>No subtasks yet.</p>}
+                </div>
+                <div style={{ marginTop: 10 }}>
+                  <Link
+                    href={`/projects/${project.slug}/tasks/new?parentTaskId=${task.id}&status=${task.status}`}
+                    style={secondaryButtonStyle}
+                    title="Add a new subtask"
+                  >
+                    + Add subtask
+                  </Link>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'Assignees' && (
+              <>
+                <AssigneeDropdown users={users} selectedIds={quickAssigneeIds} onChange={setQuickAssigneeIds} />
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    style={primaryButtonStyle}
+                    disabled={savingAssignees}
+                    onClick={saveAssignees}
+                    title="Save assignee changes"
+                  >
+                    {savingAssignees ? 'Saving…' : 'Save assignees'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'Status History' && (
+              <ul style={{ listStyle: 'none', padding: 0, margin: 0, fontSize: 13, color: '#555', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <li>
+                  Ticket opened by <strong style={{ color: COLORS.ink }}>{task.createdByName}</strong> on{' '}
+                  {new Date(task.createdAt).toLocaleString()}
+                </li>
+                {history.map((h) => (
+                  <li key={h.id}>
+                    Status changed {h.fromStatus ? `from ${STATUS_LABELS[h.fromStatus]} ` : ''}to{' '}
+                    <strong style={{ color: COLORS.ink }}>{STATUS_LABELS[h.toStatus]}</strong> by{' '}
+                    <strong style={{ color: COLORS.ink }}>{h.changedByName}</strong> on {new Date(h.changedAt).toLocaleString()}
+                    {h.note && <div style={{ color: '#888', marginTop: 2 }}>{h.note}</div>}
+                  </li>
+                ))}
+                {history.length === 0 && <p style={{ color: '#aaa', fontSize: 13 }}>No status changes yet.</p>}
+              </ul>
+            )}
+
+            {activeTab === 'Time Log' && (
+              <>
+                <ul style={{ listStyle: 'none', padding: 0, margin: 0, fontSize: 13, color: '#555' }}>
+                  {timeLogs.map((t) => (
+                    <li key={t.id} style={{ padding: '3px 0' }}>
+                      <strong style={{ color: COLORS.ink }}>{t.userName}</strong> logged {t.minutes}m
+                      {t.note ? ` — ${t.note}` : ''} · {new Date(t.loggedAt).toLocaleString()}
+                    </li>
+                  ))}
+                  {timeLogs.length === 0 && <p style={{ color: '#aaa', fontSize: 13 }}>No time logged yet.</p>}
+                </ul>
+                <form onSubmit={addTimeLog} style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <input
+                    style={{ ...smallInputStyle, width: 90 }}
+                    type="number"
+                    min={1}
+                    value={logMinutes}
+                    onChange={(e) => setLogMinutes(e.target.value)}
+                    placeholder="Minutes"
+                    title="How many minutes to log"
+                  />
+                  <input
+                    style={smallInputStyle}
+                    value={logNote}
+                    onChange={(e) => setLogNote(e.target.value)}
+                    placeholder="What did you work on? (optional)"
+                  />
+                  <button type="submit" style={secondaryButtonStyle} disabled={loggingTime} title="Log this time entry">
+                    Log time
+                  </button>
+                </form>
+              </>
+            )}
+
+            {activeTab === 'Discussion' && (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {comments.map((c) => (
+                    <div key={c.id} style={{ fontSize: 14 }}>
+                      <div style={{ fontSize: 12, color: '#888' }}>
+                        <strong style={{ color: COLORS.ink }}>{c.authorName}</strong> · {new Date(c.createdAt).toLocaleString()}
+                      </div>
+                      <div style={{ whiteSpace: 'pre-wrap' }}>{c.body}</div>
+                    </div>
+                  ))}
+                  {comments.length === 0 && <p style={{ color: '#aaa', fontSize: 13 }}>No comments yet.</p>}
+                </div>
+                <form onSubmit={addComment} style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                  <input
+                    style={smallInputStyle}
+                    value={newComment}
+                    onChange={(e) => setNewComment(e.target.value)}
+                    placeholder="Add a comment…"
+                  />
+                  <button type="submit" style={secondaryButtonStyle} disabled={postingComment} title="Post this comment">
+                    Post
+                  </button>
+                </form>
+              </>
+            )}
+
+            {activeTab === 'File' && (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {attachments.map((a) => (
+                    <div key={a.id} style={attachmentRowStyle}>
+                      {a.kind === 'IMAGE' && (
+                        <a href={a.url} target="_blank" rel="noreferrer" title={`View full-size image: ${a.filename}`}>
+                          <img src={a.url} alt={a.filename} style={{ maxWidth: 240, borderRadius: 6, display: 'block' }} />
+                        </a>
+                      )}
+                      {a.kind === 'VIDEO' && <video controls src={a.url} style={{ maxWidth: 320, borderRadius: 6, display: 'block' }} />}
+                      {(a.kind === 'AUDIO' || a.kind === 'VOICE') && <audio controls src={a.url} />}
+                      {a.kind === 'FILE' && (
+                        <a href={a.url} style={fileLinkStyle} title={`Download ${a.filename}`}>
+                          {iconForKind(a.kind)} {a.filename} <span style={{ color: '#999' }}>({formatFileSize(a.sizeBytes)})</span>
+                        </a>
+                      )}
+                      {a.kind !== 'FILE' && (
+                        <span style={{ fontSize: 12, color: '#888' }}>
+                          {a.filename} · {formatFileSize(a.sizeBytes)}
+                        </span>
+                      )}
+                      {a.caption && <div style={{ fontSize: 12, color: '#666', marginTop: 2 }}>{a.caption}</div>}
+                    </div>
+                  ))}
+                  {attachments.length === 0 && <p style={{ color: '#aaa', fontSize: 13, margin: 0 }}>No files yet.</p>}
+                </div>
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    style={secondaryButtonStyle}
+                    disabled={uploadingAttachment}
+                    onClick={() => attachmentInputRef.current?.click()}
+                    title="Attach files to this ticket"
+                  >
+                    {uploadingAttachment ? 'Uploading…' : '+ Add files'}
+                  </button>
+                  <input ref={attachmentInputRef} type="file" accept="*/*" multiple hidden onChange={(e) => uploadAttachments(e.target.files)} />
+                </div>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
     </AppShell>
   );
 }
 
+function MiniInfoCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div style={miniInfoCardStyle}>
+      <div style={{ fontSize: 10, color: '#999', textTransform: 'uppercase', letterSpacing: 0.3 }}>{label}</div>
+      <div style={{ fontSize: 12, color: COLORS.ink, fontWeight: 600, marginTop: 2 }}>{value}</div>
+    </div>
+  );
+}
+
+function MetaField({ label, value }: { label: string; value: string }) {
+  return (
+    <div style={metaFieldStyle}>
+      <div style={{ fontSize: 10, color: '#999', textTransform: 'uppercase', letterSpacing: 0.3 }}>{label}</div>
+      <div style={{ fontSize: 13, color: COLORS.ink, fontWeight: 600, marginTop: 3 }}>{value}</div>
+    </div>
+  );
+}
+
 const sectionStyle: CSSProperties = { marginTop: 20, paddingTop: 16, borderTop: `1px solid ${COLORS.border}` };
-const h2Style: CSSProperties = { fontSize: 16, marginBottom: 8, color: COLORS.ink };
+
+const backLinkStyle: CSSProperties = {
+  display: 'inline-block',
+  color: COLORS.primaryDark,
+  fontSize: 13,
+  fontWeight: 600,
+  textDecoration: 'none',
+  border: `1px solid ${COLORS.primary}`,
+  borderRadius: 20,
+  padding: '4px 14px',
+  marginBottom: 12,
+};
+
+const detailHeaderStyle: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'flex-start',
+  flexWrap: 'wrap',
+  gap: 16,
+  background: '#fff',
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 8,
+  padding: 16,
+};
+
+const dateRowStyle: CSSProperties = { fontSize: 12, color: '#999' };
+
+const sprintChipStyle: CSSProperties = {
+  display: 'inline-block',
+  marginTop: 8,
+  marginLeft: 8,
+  padding: '2px 10px',
+  borderRadius: 10,
+  background: '#f2f1ed',
+  color: COLORS.ink,
+  fontSize: 11,
+  fontWeight: 600,
+  textDecoration: 'none',
+};
+
+const priorityChipStyle: CSSProperties = {
+  display: 'inline-block',
+  marginTop: 8,
+  padding: '2px 10px',
+  borderRadius: 10,
+  color: '#fff',
+  fontSize: 10,
+  fontWeight: 700,
+};
+
+const miniInfoCardStyle: CSSProperties = {
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 6,
+  padding: '6px 12px',
+  minWidth: 110,
+};
+
+const metaGridStyle: CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))',
+  gap: 10,
+  marginBottom: 20,
+};
+
+const metaFieldStyle: CSSProperties = {
+  background: '#FAFAF8',
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 6,
+  padding: '8px 12px',
+};
+
+const descriptionBodyStyle: CSSProperties = {
+  paddingTop: 16,
+  borderTop: `1px solid ${COLORS.border}`,
+  fontSize: 14,
+  lineHeight: 1.6,
+  color: COLORS.ink,
+};
+
+const tabBarStyle: CSSProperties = {
+  display: 'flex',
+  gap: 4,
+  flexWrap: 'wrap',
+  marginTop: 16,
+  borderBottom: `1px solid ${COLORS.border}`,
+};
+
+const tabStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  padding: '10px 14px',
+  border: 'none',
+  borderBottom: '2px solid transparent',
+  background: 'none',
+  color: '#666',
+  cursor: 'pointer',
+  fontSize: 13,
+  fontWeight: 600,
+};
+
+const tabActiveStyle: CSSProperties = {
+  ...tabStyle,
+  color: COLORS.primaryDark,
+  borderBottom: `2px solid ${COLORS.primary}`,
+};
+
+const tabBadgeStyle: CSSProperties = {
+  background: COLORS.primary,
+  color: '#fff',
+  borderRadius: 10,
+  fontSize: 10,
+  padding: '1px 6px',
+};
+
+const tabPanelStyle: CSSProperties = {
+  background: '#fff',
+  border: `1px solid ${COLORS.border}`,
+  borderTop: 'none',
+  borderRadius: '0 0 8px 8px',
+  padding: 18,
+};
 const secondaryButtonStyle: CSSProperties = {
   padding: '8px 14px',
   borderRadius: 6,
@@ -496,6 +1112,8 @@ const secondaryButtonStyle: CSSProperties = {
   background: '#fff',
   color: COLORS.primaryDark,
   cursor: 'pointer',
+  textDecoration: 'none',
+  display: 'inline-block',
 };
 const smallInputStyle: CSSProperties = {
   flex: 1,
@@ -505,6 +1123,15 @@ const smallInputStyle: CSSProperties = {
   font: 'inherit',
   fontSize: 13,
 };
+const presenceBannerStyle: CSSProperties = {
+  color: '#92400E',
+  background: '#FEF3C7',
+  border: '1px solid #FDE68A',
+  padding: '8px 12px',
+  borderRadius: 6,
+  fontSize: 13,
+};
+
 const haltedBadgeStyle: CSSProperties = {
   marginLeft: 8,
   fontSize: 11,
@@ -512,4 +1139,65 @@ const haltedBadgeStyle: CSSProperties = {
   background: COLORS.dangerBg,
   padding: '1px 6px',
   borderRadius: 4,
+};
+const primaryButtonStyle: CSSProperties = {
+  padding: '8px 14px',
+  borderRadius: 6,
+  border: 'none',
+  background: COLORS.primary,
+  color: '#fff',
+  cursor: 'pointer',
+};
+const dangerButtonStyle: CSSProperties = {
+  padding: '8px 14px',
+  borderRadius: 6,
+  border: `1px solid ${COLORS.danger}`,
+  background: '#fff',
+  color: COLORS.danger,
+  cursor: 'pointer',
+};
+const editLabelStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13, color: '#444' };
+const editInputStyle: CSSProperties = {
+  padding: '8px 10px',
+  borderRadius: 6,
+  border: `1px solid ${COLORS.border}`,
+  font: 'inherit',
+};
+const attachmentRowStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+  padding: '8px 10px',
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 6,
+  background: '#fafafa',
+};
+const fileLinkStyle: CSSProperties = {
+  fontSize: 13,
+  color: COLORS.ink,
+  textDecoration: 'none',
+};
+
+const subtaskCardStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: 8,
+  padding: '8px 10px',
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 6,
+  background: '#fafafa',
+};
+
+const miniAvatarStyle: CSSProperties = {
+  width: 22,
+  height: 22,
+  borderRadius: '50%',
+  background: COLORS.ink,
+  color: '#fff',
+  fontSize: 9,
+  fontWeight: 700,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  border: '1.5px solid #fff',
 };

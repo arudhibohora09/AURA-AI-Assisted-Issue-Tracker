@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
 import { notifyUsers } from '@/lib/notify';
 import { STATUS_LABELS } from '@/lib/statusFlow';
+import { getStaffToNotify } from '@/lib/clientChat';
 
 const VALID_STATUSES = new Set<string>(Object.values(TaskStatus));
 
@@ -30,7 +31,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const task = await prisma.task.findUnique({
     where: { id },
-    include: { project: true, assignees: true },
+    include: { project: true, assignees: true, createdBy: true, sprint: true },
   });
   if (!task) {
     return res.status(404).json({ error: 'Task not found' });
@@ -49,14 +50,42 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }),
   ]);
 
-  const recipients = [task.createdById, ...task.assignees.map((a) => a.userId)];
+  const message = `${user.name} moved "${task.name}" to ${STATUS_LABELS[toStatus as TaskStatus]}`;
+
+  // The creator of a client-raised concern is a CLIENT account, which can't open a staff
+  // ticket route — send them to the Business Portal instead, where their concerns list its status.
+  if (task.createdBy.role === 'CLIENT') {
+    await notifyUsers([task.createdById], user.id, 'STATUS_CHANGE', message, '/business');
+  } else {
+    await notifyUsers([task.createdById], user.id, 'STATUS_CHANGE', message, `/projects/${task.project.slug}/tasks/${task.id}`);
+  }
   await notifyUsers(
-    recipients,
+    task.assignees.map((a) => a.userId),
     user.id,
     'STATUS_CHANGE',
-    `${user.name} moved "${task.name}" to ${STATUS_LABELS[toStatus as TaskStatus]}`,
+    message,
     `/projects/${task.project.slug}/tasks/${task.id}`
   );
+
+  // Sprint deadlines get no day-of scheduler in this app — the one push notification we
+  // can fire reliably is "the sprint just finished," right when the last ticket lands.
+  if (task.sprintId && toStatus === 'COMPLETED') {
+    const sprintTasks = await prisma.task.findMany({
+      where: { sprintId: task.sprintId, parentTaskId: null },
+      select: { status: true },
+    });
+    const allDone = sprintTasks.length > 0 && sprintTasks.every((t) => t.status === 'COMPLETED');
+    if (allDone) {
+      const leads = await getStaffToNotify(task.project.id);
+      await notifyUsers(
+        leads,
+        user.id,
+        'STATUS_CHANGE',
+        `Sprint "${task.sprint!.name}" on ${task.project.name} is fully complete — all ${sprintTasks.length} ticket(s) done.`,
+        `/projects/${task.project.slug}/sprints/${task.sprintId}`
+      );
+    }
+  }
 
   return res.status(200).json({ status: updated.status });
 }

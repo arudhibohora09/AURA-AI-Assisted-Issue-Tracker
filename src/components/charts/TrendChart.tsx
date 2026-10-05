@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { useState } from 'react';
 import { COLORS } from '@/lib/theme';
 
-const CHART_HUE = '#2a78d6';
+const CHART_HUE = '#5b4bff';
 const WIDTH = 640;
 const HEIGHT = 200;
 const PAD_LEFT = 36;
@@ -63,7 +63,7 @@ export default function TrendChart({ title, data }: Props) {
       >
         {yTicks.map((t) => (
           <g key={t}>
-            <line x1={PAD_LEFT} x2={WIDTH - PAD_RIGHT} y1={y(t)} y2={y(t)} stroke="#e1e0d9" strokeWidth={1} />
+            <line x1={PAD_LEFT} x2={WIDTH - PAD_RIGHT} y1={y(t)} y2={y(t)} stroke="#e3e1f5" strokeWidth={1} />
             <text x={PAD_LEFT - 8} y={y(t) + 3} textAnchor="end" fontSize={10} fill="#898781">
               {t}
             </text>
@@ -115,8 +115,8 @@ export default function TrendChart({ title, data }: Props) {
 const cardStyle: CSSProperties = {
   background: '#fff',
   border: `1px solid ${COLORS.border}`,
-  borderRadius: 8,
-  padding: 18,
+  borderRadius: 20,
+  padding: 20,
 };
 
 const titleStyle: CSSProperties = { fontSize: 14, margin: '0 0 10px', color: COLORS.ink };

@@ -29,13 +29,13 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
   COMPLETED: 'Completed',
 };
 
-// Column order for the kanban board — Reverted sits right after Todo, as a
-// visible "sent back" lane rather than buried at the end of the flow.
+// Column order for the kanban board — mirrors the normal pipeline left to right,
+// with Reverted set apart at the end as an exception lane rather than interrupting
+// the main flow between Todo and In Progress.
 export const BOARD_COLUMNS: TaskStatus[] = [
   'BACKLOG',
   'TASK_BREAKDOWN',
   'TODO',
-  'REVERTED',
   'IN_PROGRESS',
   'TESTING_IN_DEVELOPMENT',
   'READY_FOR_STAGING',
@@ -43,6 +43,7 @@ export const BOARD_COLUMNS: TaskStatus[] = [
   'QA_TESTING',
   'VERIFICATION',
   'COMPLETED',
+  'REVERTED',
 ];
 
 export const STATUS_ACCENTS: Record<TaskStatus, string> = {
@@ -56,5 +57,5 @@ export const STATUS_ACCENTS: Record<TaskStatus, string> = {
   READY_FOR_TESTING: '#0D9488',
   QA_TESTING: '#CA8A04',
   VERIFICATION: '#4D7C0F',
-  COMPLETED: '#15803D',
+  COMPLETED: '#3DDC97', // aura Mint
 };

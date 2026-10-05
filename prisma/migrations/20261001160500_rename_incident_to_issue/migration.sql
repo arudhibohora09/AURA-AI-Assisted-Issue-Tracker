@@ -1,0 +1,2 @@
+-- AlterEnum
+ALTER TYPE "TaskType" RENAME VALUE 'INCIDENT' TO 'ISSUE';

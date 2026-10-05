@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
+import { ensureReminders } from '@/lib/reminders';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
@@ -11,6 +12,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const user = await getCurrentUser(req);
   if (!user) {
     return res.status(401).json({ error: 'Not signed in' });
+  }
+
+  try {
+    await ensureReminders(user);
+  } catch (err) {
+    console.error('Failed to generate sprint reminders', err);
   }
 
   const [notifications, unreadCount] = await Promise.all([

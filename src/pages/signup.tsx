@@ -4,7 +4,8 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { requireUser } from '@/lib/auth';
-import { BRAND_NAME, COLORS } from '@/lib/theme';
+import { AURA_COLORS, BRAND_TAGLINE, COLORS } from '@/lib/theme';
+import Logo from '@/components/Logo';
 
 export const getServerSideProps: GetServerSideProps = async (context) => {
   const session = await requireUser(context);
@@ -47,7 +48,10 @@ export default function Signup() {
 
   return (
     <main style={{ padding: '2rem', maxWidth: 360, margin: '10vh auto 0' }}>
-      <h1 style={{ color: COLORS.ink }}>{BRAND_NAME}</h1>
+      <h1 style={{ margin: '0 0 8px' }}>
+        <Logo size={44} />
+      </h1>
+      <p style={{ margin: '0 0 16px', fontFamily: "'Unbounded', system-ui, sans-serif", fontWeight: 400, fontSize: 13, color: AURA_COLORS.mint }}>{BRAND_TAGLINE}</p>
       <p style={{ color: '#666' }}>Create an account.</p>
       {error && (
         <p style={{ color: COLORS.danger, background: COLORS.dangerBg, padding: '8px 12px', borderRadius: 4 }}>
@@ -75,12 +79,12 @@ export default function Signup() {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
-        <button type="submit" style={buttonStyle} disabled={loading}>
+        <button type="submit" style={buttonStyle} disabled={loading} title="Create your account">
           {loading ? 'Creating account…' : 'Sign up'}
         </button>
       </form>
       <p style={{ fontSize: 13, color: '#666', marginTop: 16 }}>
-        Already have an account? <Link href="/login" style={{ color: COLORS.primaryDark }}>Sign in</Link>
+        Already have an account? <Link href="/login" style={{ color: COLORS.primaryDark }} title="Go to sign in">Sign in</Link>
       </p>
     </main>
   );

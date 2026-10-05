@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { getOpenAiClient, isOpenAiConfigured } from '@/lib/openai';
+import { AI_MODEL, getOpenAiClient, isOpenAiConfigured } from '@/lib/openai';
 import { getCurrentUser } from '@/lib/auth';
+import { BUG_REPORT_SYSTEM_PROMPT, buildBugReportUserPrompt, parseBugReport } from '@/lib/ai/bugReportPrompt';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -17,40 +18,48 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(500).json({ error: 'OPENAI_API_KEY is not configured' });
   }
 
-  const { name, rawDescription, taskType } = req.body ?? {};
-  if (typeof name !== 'string' || !name.trim() || typeof rawDescription !== 'string' || !rawDescription.trim()) {
-    return res.status(400).json({ error: 'name and rawDescription are required' });
+  const { title, stepsToReproduce, taskType } = req.body ?? {};
+  if (typeof stepsToReproduce !== 'string' || !stepsToReproduce.trim()) {
+    return res.status(400).json({ error: 'stepsToReproduce is required' });
   }
 
   try {
     const client = getOpenAiClient();
+    const userPrompt =
+      `Type: ${taskType || 'BUG_FIXES'}\n` +
+      buildBugReportUserPrompt({ steps: stepsToReproduce, title });
+
     const completion = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
+      model: AI_MODEL,
       temperature: 0.3,
+      max_tokens: 900,
+      response_format: { type: 'json_object' },
       messages: [
-        {
-          role: 'system',
-          content:
-            'You turn a short, informal task description into a detailed, well-structured ticket for a software team. ' +
-            'Respond in plain text (no markdown headers) with these sections, each on its own line(s): ' +
-            'Summary, Steps to Reproduce (numbered, only if this is a bug), Expected Behavior, Actual Behavior, ' +
-            'Additional Notes. If a section does not apply (e.g. this is a feature request, not a bug), omit it. Be specific and concise.',
-        },
-        {
-          role: 'user',
-          content: `Title: ${name}\nType: ${taskType || 'FEATURE'}\nDescription from reporter: ${rawDescription}`,
-        },
+        { role: 'system', content: BUG_REPORT_SYSTEM_PROMPT },
+        { role: 'user', content: userPrompt },
       ],
     });
 
-    const report = completion.choices[0]?.message?.content?.trim();
-    if (!report) {
-      return res.status(500).json({ error: 'Model returned an empty report' });
+    const raw = completion.choices[0]?.message?.content?.trim();
+    if (!raw) {
+      return res.status(500).json({ error: 'Model returned an empty response' });
     }
 
-    return res.status(200).json({ report });
+    const parsed = parseBugReport(raw);
+
+    return res.status(200).json({
+      title: parsed.title || title || 'Untitled ticket',
+      report: parsed.report,
+      severity: parsed.severity,
+      priority: parsed.priority,
+    });
   } catch (err) {
     console.error(err);
+    if (err && typeof err === 'object' && 'status' in err && err.status === 429) {
+      return res.status(500).json({
+        error: 'The OpenAI account behind this app has no credits remaining. Add credits at platform.openai.com/settings/organization/billing, then try again.',
+      });
+    }
     return res.status(500).json({ error: 'Failed to generate report' });
   }
 }

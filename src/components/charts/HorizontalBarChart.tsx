@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import { useState } from 'react';
 import { COLORS } from '@/lib/theme';
 
-const CHART_HUE = '#2a78d6';
+const CHART_HUE = '#5b4bff';
 
 type Row = { label: string; value: number };
 
@@ -54,8 +54,8 @@ export default function HorizontalBarChart({ title, data }: Props) {
 const cardStyle: CSSProperties = {
   background: '#fff',
   border: `1px solid ${COLORS.border}`,
-  borderRadius: 8,
-  padding: 18,
+  borderRadius: 20,
+  padding: 20,
 };
 
 const titleStyle: CSSProperties = { fontSize: 14, margin: '0 0 14px', color: COLORS.ink };
@@ -72,7 +72,7 @@ const labelStyle: CSSProperties = {
 
 const trackStyle: CSSProperties = {
   flex: 1,
-  background: '#f2f1ed',
+  background: '#e3e1f5',
   borderRadius: 4,
 };
 

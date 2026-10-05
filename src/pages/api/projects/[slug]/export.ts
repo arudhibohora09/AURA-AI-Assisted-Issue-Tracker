@@ -16,7 +16,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(401).json({ error: 'Not signed in' });
   }
 
-  const { slug } = req.query;
+  const { slug, from, to } = req.query;
   if (typeof slug !== 'string') {
     return res.status(400).json({ error: 'Invalid project slug' });
   }
@@ -26,8 +26,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(404).json({ error: 'Project not found' });
   }
 
+  const fromDate = typeof from === 'string' && from ? new Date(`${from}T00:00:00`) : null;
+  const toDate = typeof to === 'string' && to ? new Date(`${to}T23:59:59`) : null;
+
   const tasks = await prisma.task.findMany({
-    where: { projectId: project.id },
+    where: {
+      projectId: project.id,
+      parentTaskId: null,
+      ...(fromDate || toDate
+        ? { createdAt: { ...(fromDate ? { gte: fromDate } : {}), ...(toDate ? { lte: toDate } : {}) } }
+        : {}),
+    },
     orderBy: { createdAt: 'asc' },
     include: {
       assignees: { include: { user: true } },
@@ -40,9 +49,40 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const host = req.headers.host;
   const baseUrl = `${protocol}://${host}`;
 
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet('Tasks');
+  const tasksWithDates = tasks.map((task) => ({ task, dates: computeTaskStatusDates(task.statusEvents) }));
 
+  const workbook = new ExcelJS.Workbook();
+
+  // --- KPI Summary sheet (first tab) ---
+  const kpiSheet = workbook.addWorksheet('KPI Summary');
+  const rangeLabel = fromDate || toDate ? `${from || '…'} to ${to || '…'}` : 'All time';
+  const totalTickets = tasks.length;
+  const completedTickets = tasks.filter((t) => t.status === 'COMPLETED').length;
+  const openTickets = totalTickets - completedTickets;
+  const totalReversions = tasksWithDates.reduce((sum, { dates }) => sum + dates.reversionCount, 0);
+
+  kpiSheet.columns = [
+    { header: 'Metric', key: 'metric', width: 28 },
+    { header: 'Value', key: 'value', width: 20 },
+  ];
+  kpiSheet.getRow(1).font = { bold: true };
+  kpiSheet.addRows([
+    { metric: 'Project', value: project.name },
+    { metric: 'Date Range (created)', value: rangeLabel },
+    { metric: 'Total Tickets', value: totalTickets },
+    { metric: 'Completed', value: completedTickets },
+    { metric: 'Open', value: openTickets },
+    { metric: 'Reversions', value: totalReversions },
+    { metric: '', value: '' },
+    { metric: 'Status Breakdown', value: '' },
+  ]);
+  kpiSheet.getRow(8).font = { bold: true };
+  for (const status of STATUS_ORDER) {
+    kpiSheet.addRow({ metric: STATUS_LABELS[status], value: tasks.filter((t) => t.status === status).length });
+  }
+
+  // --- Per-ticket detail sheet ---
+  const sheet = workbook.addWorksheet('Tasks');
   const dateStatuses = STATUS_ORDER.filter((s) => s !== 'COMPLETED');
 
   sheet.columns = [
@@ -61,8 +101,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   ];
   sheet.getRow(1).font = { bold: true };
 
-  for (const task of tasks) {
-    const dates = computeTaskStatusDates(task.statusEvents);
+  for (const { task, dates } of tasksWithDates) {
     const row: Record<string, unknown> = {
       link: { text: task.name, hyperlink: `${baseUrl}/projects/${project.slug}/tasks/${task.id}` },
       status: STATUS_LABELS[task.status],
@@ -86,7 +125,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     sheet.getColumn(key).numFmt = 'yyyy-mm-dd hh:mm';
   }
 
-  const filename = `${project.slug}-tasks-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const rangeSuffix = fromDate || toDate ? `-${from || 'start'}_to_${to || 'end'}` : '-all';
+  const filename = `${project.slug}-tasks${rangeSuffix}-${new Date().toISOString().slice(0, 10)}.xlsx`;
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
 

@@ -11,6 +11,8 @@ enum UserRole {
   PROJECT_MANAGER
   DEVELOPER
   QA
+  SALES
+  CLIENT
 }
 
 enum TaskStatus {
@@ -38,6 +40,18 @@ enum TaskType {
   FEATURE
   BUG_FIXES
   MISCELLANEOUS
+  CLIENT_CONCERN
+  STORY
+  EPIC
+  IMPROVEMENT
+  CHANGE_REQUEST
+  ISSUE
+}
+
+enum SprintStatus {
+  PLANNED
+  ACTIVE
+  COMPLETED
 }
 
 enum RiskLevel {
@@ -52,6 +66,26 @@ enum NotificationType {
   ASSIGNMENT
   STATUS_CHANGE
   COMMENT
+  REMINDER
+}
+
+enum ProjectRole {
+  LEAD
+  QA
+  DEVELOPER
+}
+
+enum AttachmentKind {
+  IMAGE
+  FILE
+  VOICE
+  AUDIO
+  VIDEO
+}
+
+enum DeployTarget {
+  STAGING
+  PRODUCTION
 }
 
 model User {
@@ -62,6 +96,10 @@ model User {
   role         UserRole  @default(DEVELOPER)
   isActive     Boolean   @default(true)
   avatarUrl    String?
+  /// How many days before a sprint milestone this user wants a reminder (Settings page).
+  reminderLeadDays Int    @default(1)
+  /// Real address for reminder emails. `email` doubles as the login username (e.g. "admin").
+  contactEmail String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -72,7 +110,31 @@ model User {
   comments         Comment[]
   projectMessages  ProjectMessage[]
   notifications    Notification[]
+  projectMemberships ProjectMember[]
+  taskPresences      TaskPresence[]
+  clientProfile      ClientProfile?
+  clientThreadMessages ClientMessage[] @relation("ClientMessageClient")
+  sentClientMessages   ClientMessage[] @relation("ClientMessageSender")
+  sprintsCreated       Sprint[]        @relation("SprintCreatedBy")
 }
+
+/// One row (id "default") of workspace-wide preferences, edited on the Settings page.
+model WorkspaceSettings {
+  id                  String   @id @default("default")
+  reminderLeadDays    Int      @default(2)
+  remindDevSubmission Boolean  @default(true)
+  remindQaHandover    Boolean  @default(true)
+  remindSprintEnd     Boolean  @default(true)
+  remindTicketDue     Boolean  @default(false)
+  notifyInApp         Boolean  @default(true)
+  notifyEmail         Boolean  @default(false)
+  /// "AD" or "BS": the calendar shown to people who have not picked one in their browser.
+  calendarDefault     String   @default("AD")
+  /// 0 = Sunday, 1 = Monday.
+  weekStartsOn        Int      @default(0)
+  updatedAt           DateTime @updatedAt
+}
+
 
 model Notification {
   id        String           @id @default(cuid())
@@ -81,10 +143,13 @@ model Notification {
   message   String
   link      String
   isRead    Boolean          @default(false)
+  /// Lets generated reminders be created once per user: e.g. "sprint:<id>:QA_HANDOVER:lead:2".
+  dedupeKey String?
   createdAt DateTime         @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@unique([userId, dedupeKey])
   @@index([userId, isRead, createdAt])
 }
 
@@ -97,9 +162,104 @@ model Project {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  tags     Tag[]
-  tasks    Task[]
-  messages ProjectMessage[]
+  tags            Tag[]
+  tasks           Task[]
+  messages        ProjectMessage[]
+  members         ProjectMember[]
+  clientProfiles  ClientProfile[]
+  clientMessages  ClientMessage[]
+  sprints         Sprint[]
+}
+
+/// A fixed-window body of work scoped to one project. Tasks opt into a sprint via
+/// Task.sprintId; progress is always computed live from those tasks' current status
+/// (never stored redundantly), same philosophy as the rest of the app's analytics.
+model Sprint {
+  id          String   @id @default(cuid())
+  projectId   String
+  name        String
+  goal        String?
+  status      SprintStatus @default(PLANNED)
+  startDate   DateTime
+  /// Developers hand their work to QA by this date.
+  devSubmissionDate DateTime?
+  /// QA hands the sprint over to the department by this date. endDate is the final sprint deadline.
+  qaHandoverDate    DateTime?
+  endDate     DateTime
+  completedAt DateTime?
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy User    @relation("SprintCreatedBy", fields: [createdById], references: [id])
+  tasks     Task[]
+
+  @@index([projectId, startDate])
+}
+
+/// A private 1:1 thread between one business contact and the project's staff —
+/// distinct from ProjectMessage (the internal team's group chat, staff-only).
+model ClientMessage {
+  id               String   @id @default(cuid())
+  projectId        String
+  clientUserId     String
+  senderId         String
+  body             String
+  mentionedUserIds String[] @default([])
+  createdAt        DateTime @default(now())
+
+  project     Project                    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  clientUser  User                       @relation("ClientMessageClient", fields: [clientUserId], references: [id], onDelete: Cascade)
+  sender      User                       @relation("ClientMessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+  attachments ClientMessageAttachment[]
+
+  @@index([projectId, clientUserId, createdAt])
+}
+
+model ClientMessageAttachment {
+  id          String         @id @default(cuid())
+  messageId   String
+  kind        AttachmentKind
+  storagePath String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  createdAt   DateTime       @default(now())
+
+  message ClientMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+}
+
+/// A business/client contact with portal access — the "Business Directory" entry
+/// behind their login. Kept separate from ProjectMember (internal staff roster).
+model ClientProfile {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  projectId   String
+  companyName String
+  /// Company logo / profile picture shown in the Business Directory.
+  logoUrl     String?
+  phone       String?
+  notes       String?
+  createdAt   DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+}
+
+model ProjectMember {
+  id        String      @id @default(cuid())
+  projectId String
+  userId    String
+  role      ProjectRole
+  createdAt DateTime    @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
 }
 
 model Tag {
@@ -116,7 +276,10 @@ model Tag {
 
 model Task {
   id               String       @id @default(cuid())
+  number           Int          @unique @default(autoincrement())
   projectId        String
+  parentTaskId     String?
+  sprintId         String?
   name             String
   description      String
   rawDescription   String?
@@ -125,8 +288,10 @@ model Task {
   taskType         TaskType     @default(FEATURE)
   deadline         DateTime?
   estimatedMinutes Int?
+  storyPoints      Int?
   isHalted         Boolean      @default(false)
   riskLevel        RiskLevel?
+  deployTarget     DeployTarget?
   aiSummary        String?
   createdById      String
   createdAt        DateTime     @default(now())
@@ -134,20 +299,45 @@ model Task {
 
   project      Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   createdBy    User              @relation("TaskCreatedBy", fields: [createdById], references: [id])
+  parentTask   Task?             @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
+  subtasks     Task[]            @relation("TaskSubtasks")
+  sprint       Sprint?           @relation(fields: [sprintId], references: [id], onDelete: SetNull)
   tags         TaskTag[]
   assignees    TaskAssignee[]
   statusEvents TaskStatusEvent[]
-  subtasks     Subtask[]
   timeLogs     TimeLogEntry[]
   comments     Comment[]
+  attachments  TaskAttachment[]
+  presence     TaskPresence?
+
+  @@index([parentTaskId])
+  @@index([sprintId])
 }
 
-model Subtask {
+/// Who currently has a task open — one row per task, overwritten as staff move between
+/// tickets. Presence is considered stale (and up for grabs) after PRESENCE_TTL_MS
+/// (see src/lib/presence.ts) of no heartbeat; this is a courtesy signal to avoid two
+/// people working the same ticket at once, not a hard edit lock.
+model TaskPresence {
   id        String   @id @default(cuid())
-  taskId    String
-  title     String
-  isDone    Boolean  @default(false)
-  createdAt DateTime @default(now())
+  taskId    String   @unique
+  userId    String
+  updatedAt DateTime @updatedAt
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TaskAttachment {
+  id          String         @id @default(cuid())
+  taskId      String
+  kind        AttachmentKind
+  storagePath String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  caption     String?
+  createdAt   DateTime       @default(now())
 
   task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
 }
@@ -183,10 +373,24 @@ model ProjectMessage {
   mentionedUserIds String[]
   createdAt        DateTime @default(now())
 
-  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  author  User    @relation(fields: [authorId], references: [id])
+  project     Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author      User                 @relation(fields: [authorId], references: [id])
+  attachments MessageAttachment[]
 
   @@index([projectId, createdAt])
+}
+
+model MessageAttachment {
+  id          String         @id @default(cuid())
+  messageId   String
+  kind        AttachmentKind
+  storagePath String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  createdAt   DateTime       @default(now())
+
+  message ProjectMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
 }
 
 model TaskStatusEvent {

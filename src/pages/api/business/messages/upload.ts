@@ -1,0 +1,85 @@
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { randomUUID } from 'crypto';
+import { mkdir } from 'fs/promises';
+import path from 'path';
+import formidable from 'formidable';
+import type { AttachmentKind } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import { getCurrentUser } from '@/lib/auth';
+import { createClientMessage } from '@/lib/clientChat';
+import { MAX_UPLOAD_BYTES, UPLOADS_DIR } from '@/lib/chat';
+
+export const config = {
+  api: { bodyParser: false },
+};
+
+const KIND_BY_FIELD: Record<string, AttachmentKind> = {
+  image: 'IMAGE',
+  file: 'FILE',
+  voice: 'VOICE',
+};
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const user = await getCurrentUser(req);
+  if (!user) {
+    return res.status(401).json({ error: 'Not signed in' });
+  }
+  if (user.role !== 'CLIENT') {
+    return res.status(403).json({ error: 'This endpoint is for business accounts only' });
+  }
+
+  const profile = await prisma.clientProfile.findUnique({ where: { userId: user.id }, include: { project: true } });
+  if (!profile) {
+    return res.status(404).json({ error: 'No business profile is set up for this account yet' });
+  }
+
+  const dir = path.join(UPLOADS_DIR, profile.projectId, 'clients', user.id);
+  await mkdir(dir, { recursive: true });
+
+  const form = formidable({
+    uploadDir: dir,
+    maxFileSize: MAX_UPLOAD_BYTES,
+    filename: (_name, ext, part) => `${randomUUID()}${ext || path.extname(part.originalFilename || '')}`,
+  });
+
+  let fields: formidable.Fields;
+  let files: formidable.Files;
+  try {
+    [fields, files] = await form.parse(req);
+  } catch {
+    return res.status(400).json({ error: 'Upload failed — file may be too large (15MB max)' });
+  }
+
+  const kindField = Object.keys(KIND_BY_FIELD).find((key) => files[key]);
+  const uploaded = kindField ? files[kindField]?.[0] : undefined;
+  if (!kindField || !uploaded) {
+    return res.status(400).json({ error: 'No image, file, or voice field found' });
+  }
+
+  const bodyValue = Array.isArray(fields.body) ? fields.body[0] : fields.body;
+
+  const message = await createClientMessage({
+    projectId: profile.projectId,
+    projectSlug: profile.project.slug,
+    projectName: profile.project.name,
+    clientUserId: user.id,
+    senderId: user.id,
+    senderName: profile.companyName,
+    fromClient: true,
+    body: (bodyValue ?? '').trim(),
+    attachment: {
+      kind: KIND_BY_FIELD[kindField],
+      storagePath: `${profile.projectId}/clients/${user.id}/${path.basename(uploaded.filepath)}`,
+      filename: uploaded.originalFilename || path.basename(uploaded.filepath),
+      mimeType: uploaded.mimetype || 'application/octet-stream',
+      sizeBytes: uploaded.size,
+    },
+  });
+
+  return res.status(201).json({ message });
+}

@@ -1,0 +1,131 @@
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { DeployTarget, RiskLevel, TaskPriority, TaskType } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import { getCurrentUser, isStaff } from '@/lib/auth';
+import { sanitizeRichText } from '@/lib/richText';
+
+const VALID_PRIORITIES = new Set<string>(Object.values(TaskPriority));
+const VALID_TYPES = new Set<string>(Object.values(TaskType));
+const VALID_RISK_LEVELS = new Set<string>(Object.values(RiskLevel));
+const VALID_DEPLOY_TARGETS = new Set<string>(Object.values(DeployTarget));
+
+function canDelete(role: string) {
+  return role === 'ADMIN' || role === 'PROJECT_MANAGER';
+}
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  const { id } = req.query;
+  if (typeof id !== 'string') {
+    return res.status(400).json({ error: 'Invalid task id' });
+  }
+
+  const user = await getCurrentUser(req);
+  if (!user) {
+    return res.status(401).json({ error: 'Not signed in' });
+  }
+  if (!isStaff(user.role)) {
+    return res.status(403).json({ error: 'Not available for business accounts' });
+  }
+
+  const task = await prisma.task.findUnique({ where: { id }, include: { project: true } });
+  if (!task) {
+    return res.status(404).json({ error: 'Task not found' });
+  }
+
+  if (req.method === 'PATCH') {
+    const { name, description, priority, taskType, riskLevel, deployTarget, deadline, assigneeIds, sprintId, storyPoints } = req.body ?? {};
+
+    if (sprintId !== undefined && sprintId !== null) {
+      if (typeof sprintId !== 'string') {
+        return res.status(400).json({ error: 'Invalid sprintId' });
+      }
+      const sprint = await prisma.sprint.findFirst({ where: { id: sprintId, projectId: task.projectId } });
+      if (!sprint) {
+        return res.status(400).json({ error: 'Sprint not found in this project' });
+      }
+    }
+
+    if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+      return res.status(400).json({ error: 'Invalid name' });
+    }
+    let sanitizedDescription: string | undefined;
+    if (description !== undefined) {
+      if (typeof description !== 'string' || !description.trim()) {
+        return res.status(400).json({ error: 'Invalid description' });
+      }
+      sanitizedDescription = sanitizeRichText(description);
+      if (!sanitizedDescription.replace(/<[^>]+>/g, '').trim()) {
+        return res.status(400).json({ error: 'Invalid description' });
+      }
+    }
+    if (priority !== undefined && !VALID_PRIORITIES.has(priority)) {
+      return res.status(400).json({ error: 'Invalid priority' });
+    }
+    if (storyPoints !== undefined && storyPoints !== null && (!Number.isInteger(storyPoints) || storyPoints < 0 || storyPoints > 1000)) {
+      return res.status(400).json({ error: 'storyPoints must be a whole number between 0 and 1000' });
+    }
+    if (taskType !== undefined && !VALID_TYPES.has(taskType)) {
+      return res.status(400).json({ error: 'Invalid taskType' });
+    }
+    if (riskLevel !== undefined && riskLevel !== null && !VALID_RISK_LEVELS.has(riskLevel)) {
+      return res.status(400).json({ error: 'Invalid riskLevel' });
+    }
+    if (deployTarget !== undefined && deployTarget !== null && !VALID_DEPLOY_TARGETS.has(deployTarget)) {
+      return res.status(400).json({ error: 'Invalid deployTarget' });
+    }
+    if (assigneeIds !== undefined && !Array.isArray(assigneeIds)) {
+      return res.status(400).json({ error: 'Invalid assigneeIds' });
+    }
+
+    const assigneeIdList: string[] | undefined = Array.isArray(assigneeIds)
+      ? assigneeIds.filter((x): x is string => typeof x === 'string')
+      : undefined;
+
+    const updated = await prisma.task.update({
+      where: { id },
+      data: {
+        ...(name !== undefined ? { name: name.trim() } : {}),
+        ...(sanitizedDescription !== undefined ? { description: sanitizedDescription } : {}),
+        ...(priority !== undefined ? { priority: priority as TaskPriority } : {}),
+        ...(taskType !== undefined ? { taskType: taskType as TaskType } : {}),
+        ...(riskLevel !== undefined ? { riskLevel: riskLevel as RiskLevel | null } : {}),
+        ...(deployTarget !== undefined ? { deployTarget: deployTarget as DeployTarget | null } : {}),
+        ...(deadline !== undefined ? { deadline: deadline ? new Date(deadline) : null } : {}),
+        ...(sprintId !== undefined ? { sprintId: sprintId || null } : {}),
+        ...(storyPoints !== undefined ? { storyPoints } : {}),
+        ...(assigneeIdList !== undefined
+          ? { assignees: { deleteMany: {}, create: assigneeIdList.map((userId) => ({ userId })) } }
+          : {}),
+      },
+      include: { assignees: { include: { user: true } } },
+    });
+
+    return res.status(200).json({
+      task: {
+        id: updated.id,
+        name: updated.name,
+        description: updated.description,
+        priority: updated.priority,
+        taskType: updated.taskType,
+        riskLevel: updated.riskLevel,
+        deployTarget: updated.deployTarget,
+        deadline: updated.deadline ? updated.deadline.toISOString() : null,
+        sprintId: updated.sprintId,
+        storyPoints: updated.storyPoints,
+        assignees: updated.assignees.map((a) => a.user.name),
+        assigneeIds: updated.assignees.map((a) => a.userId),
+      },
+    });
+  }
+
+  if (req.method === 'DELETE') {
+    if (!canDelete(user.role)) {
+      return res.status(403).json({ error: 'Only admins and project managers can delete tickets' });
+    }
+    await prisma.task.delete({ where: { id } });
+    return res.status(204).end();
+  }
+
+  res.setHeader('Allow', 'PATCH, DELETE');
+  return res.status(405).json({ error: 'Method not allowed' });
+}
