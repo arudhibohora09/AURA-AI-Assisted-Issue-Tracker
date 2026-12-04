@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import ExcelJS from 'exceljs';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
+import { canAccessProject } from '@/lib/projectAccess';
 import { computeTaskStatusDates } from '@/lib/taskStatusDates';
 import { STATUS_LABELS, STATUS_ORDER } from '@/lib/statusFlow';
 
@@ -24,6 +25,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const project = await prisma.project.findUnique({ where: { slug } });
   if (!project) {
     return res.status(404).json({ error: 'Project not found' });
+  }
+  if (!(await canAccessProject(user, project.id))) {
+    return res.status(403).json({ error: 'You do not have access to this project' });
   }
 
   const fromDate = typeof from === 'string' && from ? new Date(`${from}T00:00:00`) : null;

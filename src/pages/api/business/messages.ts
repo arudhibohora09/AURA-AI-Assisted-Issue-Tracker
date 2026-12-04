@@ -23,7 +23,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       orderBy: { createdAt: 'asc' },
       include: { sender: true, attachments: true },
     });
-    const mentionCandidates = await getClientMentionCandidates(profile.projectId);
+    const mentionCandidates = await getClientMentionCandidates(profile.projectId, user.id);
     return res.status(200).json({ messages: messages.map(serializeClientMessage), mentionCandidates });
   }
 

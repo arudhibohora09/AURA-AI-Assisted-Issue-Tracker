@@ -34,7 +34,8 @@ const ROLE_LABELS: Record<string, string> = {
   PROJECT_MANAGER: 'Project manager',
   DEVELOPER: 'Developer',
   QA: 'QA',
-  SALES: 'Sales / BD',
+  SALES: 'BD',
+  BUSINESS_MANAGER: 'Business Manager',
   LEAD: 'Lead',
 };
 

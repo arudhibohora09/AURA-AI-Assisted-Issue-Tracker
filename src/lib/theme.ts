@@ -2,6 +2,11 @@ export const BRAND_NAME = 'aura';
 export const BRAND_TAGLINE = 'progress you can feel.';
 /** Where "Book a demo" and "Contact us" on the public landing page send mail. Replace with your real address. */
 export const CONTACT_EMAIL = 'hello@example.com';
+/** Optional details for the Contact page. Leave a value empty and that line is simply not shown. */
+export const CONTACT_PHONE = '';
+export const CONTACT_ADDRESS = '';
+export const CONTACT_HOURS = '';
+export const CONTACT_RESPONSE_TIME = '';
 
 // aura brand palette (brand guidelines v1.0).
 export const AURA_COLORS = {

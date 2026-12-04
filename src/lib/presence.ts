@@ -17,12 +17,19 @@ export async function touchPresence(taskId: string, userId: string): Promise<{ h
   const isStale = !existing || Date.now() - existing.updatedAt.getTime() > PRESENCE_TTL_MS;
 
   if (!existing || existing.userId === userId || isStale) {
-    const updated = await prisma.taskPresence.upsert({
-      where: { taskId },
-      create: { taskId, userId },
-      update: { userId },
-      include: { user: true },
-    });
+    let updated;
+    try {
+      updated = await prisma.taskPresence.upsert({
+        where: { taskId },
+        create: { taskId, userId },
+        update: { userId },
+        include: { user: true },
+      });
+    } catch (err) {
+      // Two heartbeats can race on the first open (unique taskId); the row exists now, so just update it.
+      if (!(err && typeof err === 'object' && 'code' in err && err.code === 'P2002')) throw err;
+      updated = await prisma.taskPresence.update({ where: { taskId }, data: { userId }, include: { user: true } });
+    }
     return {
       holder: { userId: updated.userId, userName: updated.user.name, updatedAt: updated.updatedAt.toISOString() },
       isSelf: true,

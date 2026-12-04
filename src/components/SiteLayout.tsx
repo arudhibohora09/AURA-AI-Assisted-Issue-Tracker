@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/router';
 import Head from 'next/head';
 import Link from 'next/link';
 import { BRAND_NAME, BRAND_TAGLINE } from '@/lib/theme';
@@ -17,6 +19,19 @@ type Props = {
 
 /** Shared nav, footer and page frame for the public marketing pages. */
 export default function SiteLayout({ active, signedIn, title, description, children }: Props) {
+  const router = useRouter();
+  const [menuOpen, setMenuOpen] = useState(false);
+  // Close the mobile menu after any navigation, including in-page #links.
+  useEffect(() => {
+    const close = () => setMenuOpen(false);
+    router.events.on('routeChangeComplete', close);
+    router.events.on('hashChangeComplete', close);
+    return () => {
+      router.events.off('routeChangeComplete', close);
+      router.events.off('hashChangeComplete', close);
+    };
+  }, [router.events]);
+
   return (
     <div className={s.page} id="top">
       <Head>
@@ -36,6 +51,16 @@ export default function SiteLayout({ active, signedIn, title, description, child
             <Link href="/contact" className={active === 'contact' ? s.active : undefined}>Contact us</Link>
           </nav>
           <div className={s.navActions}>
+            <button
+              type="button"
+              className={s.menuBtn}
+              aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={menuOpen}
+              aria-controls="mobile-nav"
+              onClick={() => setMenuOpen((o) => !o)}
+            >
+              <span aria-hidden="true">{menuOpen ? '✕' : '☰'}</span>
+            </button>
             <Link href="/business/login" className={`${s.btn} ${s.btnOutline} ${s.hideSm}`}>
               Client portal
             </Link>
@@ -55,6 +80,15 @@ export default function SiteLayout({ active, signedIn, title, description, child
             )}
           </div>
         </div>
+        {menuOpen && (
+          <nav id="mobile-nav" className={s.mobileNav} aria-label="Mobile">
+            <Link href="/" className={active === 'home' ? s.active : undefined}>Home</Link>
+            <Link href="/#features">Features</Link>
+            <Link href="/about" className={active === 'about' ? s.active : undefined}>About us</Link>
+            <Link href="/contact" className={active === 'contact' ? s.active : undefined}>Contact us</Link>
+            <Link href="/business/login">Client portal</Link>
+          </nav>
+        )}
       </header>
 
       <main>{children}</main>
@@ -64,13 +98,13 @@ export default function SiteLayout({ active, signedIn, title, description, child
           <div className={s.footGrid}>
             <div>
               <Logo size={28} tone="dark" />
-              <p className={s.footNote}>Project management for software teams. {BRAND_TAGLINE}</p>
+              <p className={s.footNote}>Project management for software teams. {BRAND_TAGLINE.charAt(0).toUpperCase() + BRAND_TAGLINE.slice(1)}</p>
             </div>
             <div>
               <h4>Product</h4>
               <Link href="/#features">Features</Link>
               <Link href="/#sprints">Sprint planning</Link>
-              <Link href="/#ai">Bug tracking</Link>
+              <Link href="/#board">Bug tracking</Link>
               <Link href="/business/login">Client portal</Link>
             </div>
             <div>

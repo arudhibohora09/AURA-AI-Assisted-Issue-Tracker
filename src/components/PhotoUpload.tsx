@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import { useRef, useState } from 'react';
 import { COLORS } from '@/lib/theme';
+import { pasteFilesHandler } from '@/hooks/usePasteFiles';
 
 type Props = {
   target: 'user' | 'company';
@@ -59,8 +60,14 @@ export default function PhotoUpload({ target, id, hasPhoto, label = 'photo', onC
     }
   }
 
+  // Click the box and press Ctrl+V to use a copied or snipped picture as the photo.
+  const onPaste = pasteFilesHandler((files) => {
+    const image = files.find((f) => f.type.startsWith('image/'));
+    if (image && !busy) upload(image);
+  });
+
   return (
-    <div>
+    <div tabIndex={0} onPaste={onPaste} title="Click here, then press Ctrl+V to paste a picture" style={{ outline: 'none' }}>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <button type="button" style={buttonStyle} disabled={busy} onClick={() => inputRef.current?.click()}>
           {busy ? 'Working…' : hasPhoto ? `Change ${label}` : `Upload ${label}`}
@@ -71,6 +78,7 @@ export default function PhotoUpload({ target, id, hasPhoto, label = 'photo', onC
           </button>
         )}
       </div>
+      <p style={{ color: '#888', fontSize: 11, margin: '6px 0 0' }}>Or click here and press Ctrl+V to paste a picture.</p>
       {error && <p style={{ color: COLORS.danger, fontSize: 12, margin: '6px 0 0' }}>{error}</p>}
       <input
         ref={inputRef}

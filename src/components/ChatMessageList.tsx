@@ -1,6 +1,8 @@
 import type { CSSProperties } from 'react';
+import { DateTime } from '@/hooks/useCalendarMode';
 import { useEffect, useRef } from 'react';
-import { splitMentions } from '@/lib/mentions';
+import MessageBody from '@/components/chat/MessageBody';
+import AttachmentView from '@/components/chat/AttachmentView';
 import { COLORS } from '@/lib/theme';
 import type { ChatMember, ChatMessage } from '@/hooks/useProjectChat';
 
@@ -30,34 +32,12 @@ export default function ChatMessageList({ messages, members, compact }: Props) {
           <div style={{ fontSize: 12, color: '#888' }}>
             <strong style={{ color: COLORS.ink }}>{m.authorName}</strong>
             {'  '}
-            {new Date(m.createdAt).toLocaleString()}
+            <DateTime value={m.createdAt} />
           </div>
-          {m.body && (
-            <div style={{ fontSize: compact ? 13 : 14 }}>
-              {splitMentions(m.body, members).map((seg, i) =>
-                seg.isMention ? (
-                  <span key={i} style={mentionStyle}>
-                    {seg.text}
-                  </span>
-                ) : (
-                  <span key={i}>{seg.text}</span>
-                )
-              )}
-            </div>
-          )}
+          {m.body && <MessageBody body={m.body} mentionables={members} fontSize={compact ? 13 : 14} />}
           {m.attachments.map((a) => (
             <div key={a.id} style={{ marginTop: 6 }}>
-              {a.kind === 'IMAGE' && (
-                <a href={a.url} target="_blank" rel="noreferrer">
-                  <img src={a.url} alt={a.filename} style={{ maxWidth: compact ? 160 : 220, borderRadius: 8, display: 'block' }} />
-                </a>
-              )}
-              {a.kind === 'VOICE' && <audio controls src={a.url} style={{ height: 32 }} />}
-              {a.kind === 'FILE' && (
-                <a href={a.url} style={fileCardStyle}>
-                  📎 {a.filename} <span style={{ color: '#999' }}>({formatSize(a.sizeBytes)})</span>
-                </a>
-              )}
+              <AttachmentView attachment={a} width={compact ? 180 : 240} />
             </div>
           ))}
         </div>

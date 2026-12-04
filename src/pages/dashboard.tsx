@@ -11,16 +11,12 @@ import type { ClientBugRow } from '@/lib/clientBugs';
 import { COLORS } from '@/lib/theme';
 import AppShell from '@/components/AppShell';
 import DateInput from '@/components/DateInput';
-import { useCalendarMode, useFormatDate } from '@/hooks/useCalendarMode';
-import { BS_MAX_YEAR, BS_MIN_YEAR, BS_MONTHS, adToBs, toLocalDate } from '@/lib/calendar';
+import { useCalendarMode, useFormatDate, useFormatLongDate, useFormatShortDate } from '@/hooks/useCalendarMode';
+import { toIsoDay } from '@/lib/calendar';
 import HorizontalBarChart from '@/components/charts/HorizontalBarChart';
 import TrendChart from '@/components/charts/TrendChart';
 import DonutChart from '@/components/charts/DonutChart';
 
-const MONTH_NAMES = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
 
 const QA_QUESTIONS = [
   'How is QA trending this month vs last month?',
@@ -32,6 +28,8 @@ const QA_QUESTIONS = [
 
 type PeriodSummary = {
   label: string;
+  from: string;
+  to: string;
   completed: number;
   reverted: number;
   successRate: number | null;
@@ -50,7 +48,7 @@ type Props = {
   };
   statusBreakdown: { label: string; value: number }[];
   byProject: { label: string; value: number }[];
-  completedTrend: { label: string; value: number }[];
+  completedTrend: { key: string; label: string; value: number }[];
   clientBugsToday: ClientBugRow[];
   todayDate: string;
   currentMonth: string;
@@ -113,6 +111,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
     if (weekBuckets.has(key)) weekBuckets.set(key, (weekBuckets.get(key) ?? 0) + 1);
   }
   const completedTrend = [...weekBuckets.entries()].map(([key, value]) => ({
+    key,
     label: new Date(key).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
     value,
   }));
@@ -156,8 +155,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         failureCount,
         inProgressCount,
         successRate: overallSuccessRate,
-        present: { label: now.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), ...presentStats },
-        previous: { label: lastMonthDate.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), ...previousStats },
+        present: { label: now.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), from: toIsoDay(presentRange.start), to: toIsoDay(now), ...presentStats },
+        previous: { label: lastMonthDate.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), from: toIsoDay(lastMonthRange.start), to: toIsoDay(new Date(lastMonthRange.end.getTime() - 1)), ...previousStats },
       },
     },
   };
@@ -174,8 +173,10 @@ export default function Dashboard({
   currentMonth,
   qaPulse,
 }: Props) {
-  const [calMode] = useCalendarMode();
   const fmt = useFormatDate();
+  const fmtLong = useFormatLongDate();
+  const fmtShort = useFormatShortDate();
+  const [calendarMode] = useCalendarMode();
   const [bugDate, setBugDate] = useState(todayDate);
   const [clientBugs, setClientBugs] = useState(clientBugsToday);
   const [loadingBugs, setLoadingBugs] = useState(false);
@@ -189,15 +190,16 @@ export default function Dashboard({
     setGeneratingInsight(true);
     setQaInsightError(null);
     setQaQuestionAsked(question);
+    setQaInsight(null);
     try {
       const res = await fetch('/api/ai/qa-insight', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setQaInsightError(data.error || 'Failed to generate an answer');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.insight) {
+        setQaInsightError(data.error || 'The AI did not return an answer. Try again.');
         return;
       }
       setQaInsight(data.insight);
@@ -227,66 +229,13 @@ export default function Dashboard({
     }
   }
 
-  // Falls back to the browser's own current month if the server-supplied one is ever
-  // missing — the picker must never render blank, and stays open-ended into future months/years.
-  const [month, setMonth] = useState(() => currentMonth || new Date().toISOString().slice(0, 7));
-  const [summaryYear, summaryMonthNum] = month.split('-').map(Number);
-  function setMonthParts(year: number, monthNum: number) {
-    setMonth(`${year}-${String(monthNum).padStart(2, '0')}`);
-  }
-  const baseYear = Number((currentMonth || new Date().toISOString().slice(0, 7)).slice(0, 4));
-  const yearOptions = Array.from({ length: 5 }, (_, i) => baseYear - 3 + i);
-  // Bikram Sambat month picker state (only used while the AD/BS switch is on BS).
-  const todayBs = adToBs(toLocalDate(todayDate));
-  const [bsYear, setBsYear] = useState(todayBs?.y ?? BS_MIN_YEAR);
-  const [bsMonth, setBsMonth] = useState(todayBs?.m ?? 1);
-  const bsBaseYear = todayBs?.y ?? BS_MAX_YEAR;
-  const bsYearOptions = Array.from({ length: 5 }, (_, i) => bsBaseYear - 3 + i).filter((y) => y >= BS_MIN_YEAR && y <= BS_MAX_YEAR);
-  const [summary, setSummary] = useState<string | null>(null);
-  const [summaryMeta, setSummaryMeta] = useState<{ count: number; monthLabel: string } | null>(null);
-  const [generating, setGenerating] = useState(false);
-  const [summaryError, setSummaryError] = useState<string | null>(null);
-  const [monthlyQa, setMonthlyQa] = useState<string | null>(null);
-
-  async function generateSummary() {
-    setGenerating(true);
-    setSummaryError(null);
-    setMonthlyQa(null);
-    fetch('/api/ai/qa-insight', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: 'Give me a short note on QA performance: verification speed, reverted tickets and what to watch next month.' }),
-    })
-      .then((r) => r.json())
-      .then((d) => setMonthlyQa(d.insight ?? d.error ?? null))
-      .catch(() => setMonthlyQa(null));
-    try {
-      const res = await fetch('/api/ai/monthly-summary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(calMode === 'BS' ? { calendar: 'BS', bsYear, bsMonth } : { month }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setSummaryError(data.error || 'Failed to generate summary');
-        return;
-      }
-      setSummary(data.summary);
-      setSummaryMeta({ count: data.count, monthLabel: data.monthLabel });
-    } catch {
-      setSummaryError('Network error');
-    } finally {
-      setGenerating(false);
-    }
-  }
-
   return (
     <AppShell currentUser={currentUser}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 8 }}>
         <div>
           <h1 style={{ color: COLORS.ink, margin: 0, fontSize: 36 }}>Dashboard</h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: '#4a4768' }}>
-            {new Date(todayDate + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · All projects
+            {fmtLong(todayDate)} · All projects
           </p>
         </div>
         <a href="/api/reports/analytics-export" style={exportButtonStyle} title="Download analytics as an Excel file">
@@ -303,7 +252,7 @@ export default function Dashboard({
           note={`${kpis.totalTasks ? Math.round((kpis.completedTasks / kpis.totalTasks) * 100) : 0}% of all tickets`}
           variant="mint"
         />
-        <StatTile label="Open" value={kpis.openTasks} note={`${kpis.totalTasks ? Math.round((kpis.openTasks / kpis.totalTasks) * 100) : 0}% still in progress`} />
+        <StatTile label="Open" value={kpis.openTasks} note={`${kpis.totalTasks ? Math.round((kpis.openTasks / kpis.totalTasks) * 100) : 0}% not completed yet (includes reverted)`} />
         <StatTile label="Reversions" value={kpis.reversionCount} note="in the Reverted lane" variant="amber" />
         <StatTile
           label="Avg bug resolution"
@@ -319,7 +268,7 @@ export default function Dashboard({
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <TrendChart title="Tickets completed per week (last 8 weeks)" data={completedTrend} />
+        <TrendChart title="Tickets completed per week (last 8 weeks)" data={completedTrend.map((t) => ({ label: fmtShort(t.key), value: t.value }))} />
       </div>
 
       <section style={sectionStyle}>
@@ -367,7 +316,9 @@ export default function Dashboard({
               />
             </div>
             <p style={{ fontSize: 11, color: '#aaa', margin: 0 }}>
-              {qaPulse.present.label} (month-to-date) vs {qaPulse.previous.label}
+              {calendarMode === 'BS'
+                ? `${fmt(qaPulse.present.from)} – ${fmt(qaPulse.present.to)} (month-to-date) vs ${fmt(qaPulse.previous.from)} – ${fmt(qaPulse.previous.to)}`
+                : `${qaPulse.present.label} (month-to-date) vs ${qaPulse.previous.label}`}
             </p>
           </div>
         </div>
@@ -412,6 +363,7 @@ export default function Dashboard({
             </button>
           </form>
 
+          {generatingInsight && <p style={{ marginTop: 10, fontSize: 13, color: '#888' }} role="status">Thinking… this can take up to a minute.</p>}
           {qaInsightError && <p style={{ color: COLORS.danger, marginTop: 10, fontSize: 13 }}>{qaInsightError}</p>}
           {qaQuestionAsked && qaInsight && (
             <div style={{ marginTop: 12 }}>
@@ -477,69 +429,6 @@ export default function Dashboard({
             </tbody>
           </table>
         </div>
-      </section>
-
-      <section style={summaryPanelStyle}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <h2 style={{ fontSize: 18, margin: 0, color: '#fff' }}>
-            <span style={{ color: COLORS.mint }}>✦</span> Monthly summary
-          </h2>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            {calMode === 'BS' ? (
-              <>
-                <select style={darkSelectStyle} value={bsMonth} onChange={(e) => setBsMonth(Number(e.target.value))} title="Choose a Bikram Sambat month for the summary">
-                  {BS_MONTHS.map((name, i) => (
-                    <option key={name} value={i + 1}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-                <select style={darkSelectStyle} value={bsYear} onChange={(e) => setBsYear(Number(e.target.value))} title="Choose a Bikram Sambat year for the summary">
-                  {bsYearOptions.map((y) => (
-                    <option key={y} value={y}>
-                      {y} BS
-                    </option>
-                  ))}
-                </select>
-              </>
-            ) : (
-              <>
-                <select style={darkSelectStyle} value={summaryMonthNum} onChange={(e) => setMonthParts(summaryYear, Number(e.target.value))} title="Choose a month for the summary">
-                  {MONTH_NAMES.map((name, i) => (
-                    <option key={name} value={i + 1}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-                <select style={darkSelectStyle} value={summaryYear} onChange={(e) => setMonthParts(Number(e.target.value), summaryMonthNum)} title="Choose a year for the summary">
-                  {yearOptions.map((y) => (
-                    <option key={y} value={y}>
-                      {y}
-                    </option>
-                  ))}
-                </select>
-              </>
-            )}
-          </div>
-        </div>
-        {summaryError && <p style={{ color: '#ffb4a8', fontSize: 13, margin: '12px 0 0' }}>{summaryError}</p>}
-        <p style={{ margin: '14px 0 0', lineHeight: 1.6, fontSize: 14 }}>
-          {summary ?? 'AI summary appears here: what the team completed this month, which projects moved fastest and where client bugs came from.'}
-        </p>
-        {summary && summaryMeta && (
-          <p style={{ margin: '6px 0 0', fontSize: 12, opacity: 0.7 }}>
-            Based on {summaryMeta.count} ticket{summaryMeta.count === 1 ? '' : 's'} completed in {summaryMeta.monthLabel}, across all projects.
-          </p>
-        )}
-        <div style={{ borderTop: '1px solid #2e2a52', margin: '14px 0', paddingTop: 12 }}>
-          <b style={{ color: COLORS.mint, fontSize: 13 }}>QA insight</b>
-          <p style={{ margin: '6px 0 0', lineHeight: 1.6, fontSize: 14 }}>
-            {monthlyQa ?? 'AI note on QA performance: verification speed, reverted tickets and what to watch next month.'}
-          </p>
-        </div>
-        <button style={summaryButtonStyle} onClick={generateSummary} disabled={generating} title="Generate an AI summary and QA insight">
-          {generating ? 'Generating…' : 'Generate summary'}
-        </button>
       </section>
     </AppShell>
   );
@@ -725,9 +614,6 @@ const monthInputStyle: CSSProperties = {
   font: 'inherit',
 };
 
-const summaryPanelStyle: CSSProperties = { marginTop: 24, padding: 22, background: COLORS.ink, color: '#e3e1f5', borderRadius: 20 };
-const darkSelectStyle: CSSProperties = { padding: '7px 12px', borderRadius: 999, border: '1px solid #2e2a52', background: '#1f1d3a', color: '#fff', font: 'inherit', fontSize: 12 };
-const summaryButtonStyle: CSSProperties = { padding: '10px 20px', borderRadius: 999, border: 'none', background: COLORS.primary, color: '#fff', fontWeight: 700, cursor: 'pointer' };
 
 const summaryBoxStyle: CSSProperties = {
   marginTop: 14,

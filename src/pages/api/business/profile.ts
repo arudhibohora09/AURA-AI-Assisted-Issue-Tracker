@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
-import { EMAIL_RE, passwordProblem } from '@/lib/passwordRules';
+import { EMAIL_RE, PHONE_MESSAGE, PHONE_RE, passwordProblem } from '@/lib/passwordRules';
 
 /**
  * A business account's own profile.
@@ -31,7 +31,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const phone = typeof profile.phone === 'string' ? profile.phone.trim() : '';
     if (!name || !email || !companyName) return res.status(400).json({ error: 'Name, email and company name are required' });
     if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'That email address does not look right' });
-    if (phone.length > 40) return res.status(400).json({ error: 'That phone number is too long' });
+    if (phone && !PHONE_RE.test(phone)) return res.status(400).json({ error: PHONE_MESSAGE });
 
     if (email.toLowerCase() !== user.email.toLowerCase()) {
       const taken = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' }, id: { not: user.id } } });

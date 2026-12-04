@@ -1,6 +1,56 @@
 # Changelog
 
-Newest first. The repository has a single commit ("first commit") and all work below is uncommitted at the time of writing. Dates follow the migration names.
+Newest first. Dates follow the migration names.
+
+## Paste screenshots with Ctrl+V everywhere
+
+- **One shared paste helper.** `src/lib/pasteFiles.ts` reads every file on the clipboard (snipping-tool screenshots, images copied from a page, files copied in Explorer) and names pasted images `screenshot-<date>-<time>.png`. `src/hooks/usePasteFiles.ts` lets a page or a box take pasted files; one document listener hands the paste to the claim used last, ignores claims that are not on screen, and leaves text pastes alone. `pasteFilesHandler` is for a single field.
+- **Chat boxes (`ChatComposer`)** now show a **preview tray** for pasted files, with a remove button and a caption (the typed text); Enter or Send sends them. Before, a pasted file went out at once with no preview. It also works with nothing focused on the page, and applies to the project chat, developer chat, client conversation and portal chat.
+- **New ticket form:** Ctrl+V from any field attaches the screenshot (the AI reads it on Generate). **Ticket page:** Ctrl+V anywhere attaches it to the ticket and shows a confirmation. **Files page:** Ctrl+V files it as a project document. **Client portal:** Ctrl+V attaches it to the concern. **Profile photo / logo:** click the box and paste.
+- Checked in a real browser with a real clipboard image (8 checks on the staff side, 3 in the client portal) on temporary data that was deleted afterwards. The profile-photo paste is covered by the type check only.
+
+## Bug reports from screenshots
+
+- **Generate now reads screenshots.** On the new-ticket form (bug types) a tester can press **+ Screenshot** or paste an image into the steps box, then press Generate with a screenshot, with steps, with both, or with only a short explanation. A vision model reads up to three images and writes the report in the usual format plus a **Screenshot Findings** section. It looks for duplicate entries, layout and UX problems and visible errors, and says only what it can see.
+- The form shows what the AI saw (kind of problem, one sentence, short findings) and fills an empty steps box with that sentence. The images are shrunk in the browser (longest side 1280 px, JPEG) and still uploaded as ticket attachments.
+- **Vision model:** `OLLAMA_VISION_MODEL` (default `llama3.2-vision`, a one-time `ollama pull`) or `OPENAI_VISION_MODEL` (default `gpt-4o-mini`). Text-only generation keeps using the normal model. If the vision model is not installed the API answers with the command to install it.
+- Code: `src/lib/ai/bugReportPrompt.ts` (screenshot rules and the extra fields), `src/pages/api/ai/generate-report.ts` (images, 12 MB body limit, validation), `src/lib/openai.ts` (`AI_VISION_MODEL`), `src/pages/projects/[slug]/tasks/new.tsx`. No schema change.
+
+## Automatic release versions (X.Y.Z.A)
+
+- **A project gets its next version when a production release is identified**: a successful production deployment, or, for projects that send no deployment events, commits reaching the production branch. The version has four numbers: **X** major (a ticket a lead marked *Architectural change*), **Y** minor (Feature, Story, Epic, Improvement, Change Request), **Z** bug fix (Bug Fix, Issue, Client Concern) and **A** patch (Miscellaneous). The highest level among the tickets the release completed decides which number goes up, and the numbers after it reset to 0. The first release gets the project's start version, `1.0.0.0` unless a lead changes it before then.
+- A release contains the completed tickets that have not shipped before; a release with no tickets is not made, a failed deployment is not a release, and the same GitHub delivery never makes two releases. The creator, assignees and project leads are notified.
+- **Where it shows:** Development page section *5. Versions and releases* (rules, current version, start version, history with tickets), the latest version next to the project name on the board, and a *Released in X.Y.Z.A* chip on each shipped ticket.
+- **The flag:** *Architectural change* on the new-ticket form and the ticket edit form. Only a lead, project manager or admin can set it, and it cannot change after the ticket shipped.
+- Code: `src/lib/versions.ts` (pure rules), `src/lib/releases.ts`, hooks in `src/lib/github.ts`. Migration `20261029010000_project_releases` adds `Release`, `ReleaseLevel`, `Project.startVersion`, `Task.architecturalChange` and `Task.releaseId`. API: `start-version` action on the development endpoint, and `architecturalChange` on ticket create and edit.
+- Checked with unit tests of the rules and two end-to-end runs with signed GitHub messages (a production deployment, and pushes to the production branch) on a temporary project that was deleted afterwards.
+
+## GitHub in sprint planning, documentation and proposal refresh
+
+- **GitHub box on the new-sprint form.** On `/sprints` and `/projects/<slug>/sprints/new` a **GitHub for this sprint** box shows the project's ticket key and repository. A lead, project manager or admin can set the key and link the repository there, using the existing `POST /api/projects/[slug]/development` actions `prefix` and `connect`; everyone else is told to ask the lead. New component `src/components/SprintGithubLink.tsx`. No schema change. Each ticket already has a unique `number`, so its key (`ANCH-42`) is unique across the system.
+- **Settings documented as built.** Reminder rules and the default calendar are workspace settings only an admin can change; profile (name, username, e-mail, photo, post, company details, working days) and password are personal. The old text said each person chose their own lead time.
+- **Documentation.** `docs/API.md` now lists the client portal routes and the switched-off direct-message routes, and the `GET` of the development endpoint. `docs/FEATURES.md` has screenshots from the running system in `docs/screenshots/`. `docs/ARCHITECTURE.md` lists the newer library modules, hooks and components.
+- **Proposal.** `docs/aura-project-proposal-final.docx` is a plain-format edition for submission with every feature, and screenshots of the new screens. The earlier edition, `aura-project-proposal-updated.docx`, is kept.
+
+## QA, BD and file features: documentation refresh
+
+- **BD can raise an issue for developers** without waiting for a client concern: **+ New issue for developers** on the client desk, backed by `POST /api/business/team/projects/[id]/issues`. It creates an `ISSUE` ticket in the project's backlog, records "Raised by <name> (business development)" in its history and notifies the project's members, leads and managers. Forwarding a client concern (with BD's own title, brief and chosen files) already existed.
+- **Documentation** (`README.md` and all of `docs/`) was rewritten to cover the QA bug-report flow, sprint planning, GitHub linking, team communication, the files library, the BD area, client portal, leads and billing. The API, database and architecture pages now list the newer routes, tables and migrations. The proposal was refreshed as `docs/aura-project-proposal-updated.docx`.
+
+## Project documents and the Files page
+
+- New **Files** page per project (`/projects/<slug>/files`, and `/business/team/projects/<slug>/files` for BD) that gathers the document library with files from the project chat, tasks, the developer chat and, for BD only, client conversations and concerns. Filters by type and source; search by name, person, folder, note or chat. "My files" at `/files`.
+- New **document library**: file PDFs, specs, contracts and reports under a folder (General, Requirements, Design, Contracts, Reports, Meeting notes, Other) with an optional note; open, download, and remove (uploader, project manager or admin). Table `ProjectDocument`, migration `20261013010000_project_documents`, routes `POST /api/projects/[slug]/documents` and `DELETE .../documents/[id]`, and `GET /api/files?project=<slug>`.
+- `GET /api/uploads/[...path]` now also authorises library documents and supports byte ranges so video and audio seek.
+
+## One message box for every chat
+
+- A single `ChatComposer` with `MessageBody` and `AttachmentView` now serves the project chat, the developer chat, the client conversation and the client desk: photos and videos play in place, any file becomes a card with Open and Download, voice notes record with a timer, links are clickable with a preview card, @mentions are chosen with the keyboard, and files can be dragged or pasted in. Upload cap raised to 100 MB; new `VIDEO` and `AUDIO` attachment kinds.
+- Direct person-to-person messages were built (`DirectThread`, `DirectMessage`) and then switched off by decision; the page and navigation were removed and every route refuses.
+
+## Business development desk
+
+- The client desk was simplified: a compact header, concerns across the full width, short action buttons (Forward to developers, Ask the client, Resolve myself, Decline). Conversations moved to their own page, `/business/team/clients/<id>/messages`, with Client and Developers tabs. The clients list gained a **Message** button beside **Desk**, uses the full page width with aligned columns, and the business shell accepts a `wide` option.
 
 ## Public landing page
 

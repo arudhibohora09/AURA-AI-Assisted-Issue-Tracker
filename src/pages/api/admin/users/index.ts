@@ -35,7 +35,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(400).json({ error: 'Name, email, and a valid role are required' });
     }
 
-    const existing = await prisma.user.findUnique({ where: { email: email.trim() } });
+    const existing = await prisma.user.findFirst({ where: { email: { equals: email.trim(), mode: 'insensitive' } } });
     if (existing) {
       return res.status(409).json({ error: 'A user with that email already exists' });
     }

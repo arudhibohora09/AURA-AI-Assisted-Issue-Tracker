@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getCurrentUser, isStaff } from '@/lib/auth';
 import { canManageSprints } from '@/lib/sprints';
 import { validateMilestones } from '@/lib/sprintMilestones';
+import { validateSprintInProject } from '@/lib/dateRules';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const { slug, sprintId } = req.query;
@@ -73,6 +74,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (milestoneError) {
       return res.status(400).json({ error: milestoneError });
     }
+
+    const projectRange = validateSprintInProject(start, end, project);
+    if (projectRange) return res.status(400).json({ error: projectRange });
+
+    // Tickets already in the sprint must still fit before its final release date.
+    const late = await prisma.task.findFirst({ where: { sprintId: sprint.id, deadline: { gt: new Date(`${end.toISOString().slice(0, 10)}T23:59:59.999Z`) } }, select: { name: true } });
+    if (late) return res.status(400).json({ error: `Ticket "${late.name}" is due after the final release date` });
 
     const updated = await prisma.sprint.update({
       where: { id: sprint.id },

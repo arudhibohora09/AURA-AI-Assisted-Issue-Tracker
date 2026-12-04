@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { TaskStatus } from '@prisma/client';
 import { useRowNav } from '@/hooks/useRowNav';
-import { ALL_STATUSES, BOARD_COLUMNS, STATUS_ACCENTS, STATUS_LABELS } from '@/lib/statusFlow';
+import { BOARD_COLUMNS, STATUS_ACCENTS, STATUS_LABELS } from '@/lib/statusFlow';
 import { TYPE_COLORS, TYPE_LABELS, type WorkItemType } from '@/lib/taskTypes';
 import { COLORS } from '@/lib/theme';
 
@@ -20,6 +20,8 @@ export type SprintItem = {
 
 type Props = {
   projectSlug: string;
+  /** The project's chosen stages; used for the board columns, grouping and status pickers. */
+  stages: TaskStatus[];
   items: SprintItem[];
   /** Completed sprints are read-only: no status changes, no removing. */
   readOnly: boolean;
@@ -44,6 +46,8 @@ const PRIORITY_STYLE: Record<string, { color: string; bg: string; icon: string; 
   LOW: { color: '#1D4ED8', bg: '#DBEAFE', icon: '▼', label: 'Low' },
 };
 
+import { PriorityFlag, priorityEdge } from '@/components/PriorityFlag';
+
 function initials(name: string) {
   return name.split(' ').map((p) => p[0]).slice(0, 2).join('').toUpperCase();
 }
@@ -52,7 +56,7 @@ function sortItems(items: SprintItem[]): SprintItem[] {
   return [...items].sort((a, b) => (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) || a.number - b.number);
 }
 
-export default function SprintItems({ projectSlug, items, readOnly, importing, templateHref, newItemHref, onImportClick, onStatusChange, onRemove, children }: Props) {
+export default function SprintItems({ projectSlug, stages, items, readOnly, importing, templateHref, newItemHref, onImportClick, onStatusChange, onRemove, children }: Props) {
   const [query, setQuery] = useState('');
   const [groupBy, setGroupBy] = useState<GroupBy>('none');
   const [view, setView] = useState<View>('list');
@@ -68,6 +72,9 @@ export default function SprintItems({ projectSlug, items, readOnly, importing, t
     return () => document.removeEventListener('mousedown', close);
   }, [menuOpen]);
 
+  // Project stages, plus any status a sprint item already sits in.
+  const columns = useMemo(() => BOARD_COLUMNS.filter((c) => stages.includes(c) || items.some((i) => i.status === c)), [stages, items]);
+
   const unassigned = items.filter((i) => i.assignees.length === 0).length;
 
   const visible = useMemo(() => {
@@ -82,12 +89,12 @@ export default function SprintItems({ projectSlug, items, readOnly, importing, t
     if (groupBy === 'none') return [{ key: 'all', label: '', items: visible }];
     const keyOf = (i: SprintItem) => (groupBy === 'status' ? i.status : groupBy === 'priority' ? i.priority : i.taskType);
     const order =
-      groupBy === 'status' ? BOARD_COLUMNS.map(String) : groupBy === 'priority' ? Object.keys(PRIORITY_RANK) : Array.from(new Set(visible.map((i) => i.taskType as string)));
+      groupBy === 'status' ? columns.map(String) : groupBy === 'priority' ? Object.keys(PRIORITY_RANK) : Array.from(new Set(visible.map((i) => i.taskType as string)));
     const labelOf = (k: string) => (groupBy === 'status' ? STATUS_LABELS[k as TaskStatus] : groupBy === 'priority' ? PRIORITY_STYLE[k]?.label ?? k : TYPE_LABELS[k as WorkItemType]);
     return order
       .map((k) => ({ key: k, label: labelOf(k), items: visible.filter((i) => keyOf(i) === k) }))
       .filter((g) => g.items.length > 0);
-  }, [visible, groupBy]);
+  }, [visible, groupBy, columns]);
 
   return (
     <div style={{ marginTop: 24 }}>
@@ -163,7 +170,7 @@ export default function SprintItems({ projectSlug, items, readOnly, importing, t
                 </div>
               )}
               {g.items.map((item) => (
-                <ItemRow key={item.id} item={item} projectSlug={projectSlug} readOnly={readOnly} onStatusChange={onStatusChange} onRemove={onRemove} />
+                <ItemRow key={item.id} columns={columns} item={item} projectSlug={projectSlug} readOnly={readOnly} onStatusChange={onStatusChange} onRemove={onRemove} />
               ))}
             </div>
           ))}
@@ -171,7 +178,7 @@ export default function SprintItems({ projectSlug, items, readOnly, importing, t
         </div>
       ) : (
         <div style={boardStyle}>
-          {BOARD_COLUMNS.map((status) => {
+          {columns.map((status) => {
             const column = visible.filter((i) => i.status === status);
             return (
               <div key={status} style={boardColumnStyle}>
@@ -179,7 +186,7 @@ export default function SprintItems({ projectSlug, items, readOnly, importing, t
                   {STATUS_LABELS[status]} <span style={{ color: '#aaa', fontWeight: 400 }}>{column.length}</span>
                 </div>
                 {column.map((item) => (
-                  <BoardCard key={item.id} item={item} projectSlug={projectSlug} readOnly={readOnly} onStatusChange={onStatusChange} />
+                  <BoardCard key={item.id} columns={columns} item={item} projectSlug={projectSlug} readOnly={readOnly} onStatusChange={onStatusChange} />
                 ))}
               </div>
             );
@@ -190,11 +197,12 @@ export default function SprintItems({ projectSlug, items, readOnly, importing, t
   );
 }
 
-function BoardCard({ item, projectSlug, readOnly, onStatusChange }: { item: SprintItem; projectSlug: string; readOnly: boolean; onStatusChange: Props['onStatusChange'] }) {
+function BoardCard({ item, columns, projectSlug, readOnly, onStatusChange }: { item: SprintItem; columns: TaskStatus[]; projectSlug: string; readOnly: boolean; onStatusChange: Props['onStatusChange'] }) {
   const nav = useRowNav(`/projects/${projectSlug}/tasks/${item.id}`);
   return (
-    <div {...nav} style={boardCardStyle} title={`Open item #${item.number}`}>
-      <Link href={`/projects/${projectSlug}/tasks/${item.id}`} style={{ color: COLORS.ink, textDecoration: 'none', fontSize: 13, fontWeight: 600, overflowWrap: 'anywhere' }}>
+    <div {...nav} style={{ ...boardCardStyle, ...priorityEdge(item.priority), position: 'relative' }} title={`Open item #${item.number}`}>
+      <PriorityFlag priority={item.priority} style={{ position: 'absolute', top: 8, right: 8 }} />
+      <Link href={`/projects/${projectSlug}/tasks/${item.id}`} style={{ color: COLORS.ink, textDecoration: 'none', fontSize: 13, fontWeight: 600, overflowWrap: 'anywhere', paddingRight: 22, display: 'block' }}>
         <span style={{ color: '#aaa', fontWeight: 400 }}>#{item.number}</span> {item.name}
       </Link>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
@@ -206,23 +214,24 @@ function BoardCard({ item, projectSlug, readOnly, onStatusChange }: { item: Spri
       </div>
       {!readOnly && (
         <div style={{ marginTop: 8 }}>
-          <StatusPill status={item.status} onChange={(s) => onStatusChange(item.id, s)} />
+          <StatusPill status={item.status} options={columns} onChange={(s) => onStatusChange(item.id, s)} />
         </div>
       )}
     </div>
   );
 }
 
-function ItemRow({ item, projectSlug, readOnly, onStatusChange, onRemove }: { item: SprintItem; projectSlug: string; readOnly: boolean; onStatusChange: Props['onStatusChange']; onRemove: Props['onRemove'] }) {
+function ItemRow({ item, columns, projectSlug, readOnly, onStatusChange, onRemove }: { item: SprintItem; columns: TaskStatus[]; projectSlug: string; readOnly: boolean; onStatusChange: Props['onStatusChange']; onRemove: Props['onRemove'] }) {
   const nav = useRowNav(`/projects/${projectSlug}/tasks/${item.id}`);
   return (
-    <div {...nav} className={`sprint-row ${nav.className}`} style={rowStyle} title={`Open item #${item.number}`}>
+    <div {...nav} className={`sprint-row ${nav.className}`} style={{ ...rowStyle, ...priorityEdge(item.priority) }} title={`Open item #${item.number}`}>
+      <PriorityFlag priority={item.priority} />
       <TypeTag type={item.taskType} />
       <Link href={`/projects/${projectSlug}/tasks/${item.id}`} style={titleLinkStyle} title={`View item #${item.number}`}>
         <span style={{ color: '#aaa', fontWeight: 400 }}>#{item.number}</span> {item.name}
       </Link>
       <PriorityBadge priority={item.priority} />
-      {readOnly ? <StatusPill status={item.status} /> : <StatusPill status={item.status} onChange={(s) => onStatusChange(item.id, s)} />}
+      {readOnly ? <StatusPill status={item.status} /> : <StatusPill status={item.status} options={columns} onChange={(s) => onStatusChange(item.id, s)} />}
       <Avatars names={item.assignees} />
       {!readOnly && (
         <button type="button" className="sprint-row-remove" style={removeButtonStyle} onClick={() => onRemove(item.id)} title="Move back to backlog" aria-label={`Move #${item.number} back to backlog`}>
@@ -251,13 +260,13 @@ function PriorityBadge({ priority }: { priority: string }) {
   );
 }
 
-function StatusPill({ status, onChange }: { status: TaskStatus; onChange?: (s: TaskStatus) => void }) {
+function StatusPill({ status, options, onChange }: { status: TaskStatus; options?: TaskStatus[]; onChange?: (s: TaskStatus) => void }) {
   const accent = STATUS_ACCENTS[status];
   const base: CSSProperties = { ...statusPillStyle, color: status === 'COMPLETED' ? COLORS.mintText : accent, background: `${accent}1A`, borderColor: `${accent}55` };
   if (!onChange) return <span style={base}>{STATUS_LABELS[status]}</span>;
   return (
     <select style={{ ...base, cursor: 'pointer' }} value={status} onChange={(e) => onChange(e.target.value as TaskStatus)} title="Change status" aria-label="Status">
-      {ALL_STATUSES.map((s) => (
+      {(options ?? BOARD_COLUMNS).map((s) => (
         <option key={s} value={s}>
           {STATUS_LABELS[s]}
         </option>

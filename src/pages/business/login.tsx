@@ -11,6 +11,10 @@ export const getServerSideProps: GetServerSideProps = async (context) => {
   if ('user' in session) {
     return { redirect: { destination: '/business', permanent: false } };
   }
+  // Already signed in as business development: go straight to their workspace.
+  if (session.redirect.destination === '/business/team') {
+    return { redirect: { destination: '/business/team', permanent: false } };
+  }
   return { props: {} };
 };
 
@@ -53,8 +57,7 @@ export default function BusinessLogin() {
         </div>
         <h1 style={{ color: CLIENT_COLORS.ink, margin: '4px 0 4px' }}>Business Portal</h1>
         <p style={{ color: CLIENT_COLORS.muted, marginTop: 0, fontSize: 14 }}>
-          Sign in to raise a concern about your project or check on one you&rsquo;ve already sent us — or use{' '}
-          <strong>admin</strong> / <strong>admin</strong>.
+          Sign in to raise a concern about your project or check on one you&rsquo;ve already sent us.
         </p>
 
         {error && (
@@ -64,7 +67,11 @@ export default function BusinessLogin() {
         )}
 
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
+          <label htmlFor="biz-username" style={fieldLabelStyle}>Email or username</label>
           <input
+            id="biz-username"
+            name="username"
+            autoComplete="username"
             style={inputStyle}
             type="text"
             placeholder="Email or username"
@@ -72,7 +79,11 @@ export default function BusinessLogin() {
             onChange={(e) => setUsername(e.target.value)}
             autoFocus
           />
+          <label htmlFor="biz-password" style={fieldLabelStyle}>Password</label>
           <input
+            id="biz-password"
+            name="password"
+            autoComplete="current-password"
             style={inputStyle}
             type="password"
             placeholder="Password"
@@ -103,6 +114,8 @@ const cardStyle: CSSProperties = {
   border: `1px solid ${CLIENT_COLORS.border}`,
   boxShadow: '0 12px 32px rgba(3, 105, 161, 0.12)',
 };
+
+const fieldLabelStyle: CSSProperties = { fontSize: 13, fontWeight: 700, color: CLIENT_COLORS.ink, marginBottom: -6 };
 
 const inputStyle: CSSProperties = {
   padding: '10px 12px',

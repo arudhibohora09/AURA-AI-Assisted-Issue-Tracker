@@ -9,6 +9,10 @@
 .navLinks a { color: #15132b; text-decoration: none; padding: 6px 0; border-bottom: 2px solid transparent; }
 .navLinks a:hover, .navLinks a.active { border-bottom-color: #5b4bff; }
 .navActions { display: flex; gap: 10px; align-items: center; }
+.menuBtn { display: none; width: 40px; height: 40px; border: 1px solid #e3e1f5; border-radius: 10px; background: #fff; color: #15132b; font-size: 18px; cursor: pointer; align-items: center; justify-content: center; }
+.mobileNav { display: none; flex-direction: column; padding: 8px 20px 16px; border-top: 1px solid #e3e1f5; background: #f6f6fb; }
+.mobileNav a { color: #15132b; text-decoration: none; padding: 12px 0; font-weight: 500; border-bottom: 1px solid #ecebf8; }
+.mobileNav a.active { color: #5b4bff; }
 
 .btn { display: inline-flex; align-items: center; gap: 8px; border-radius: 999px; padding: 10px 20px; font-size: 14px; font-weight: 600; text-decoration: none; border: 1.5px solid transparent; cursor: pointer; font-family: inherit; white-space: nowrap; }
 .btnPrimary { background: #5b4bff; color: #fff; }
@@ -129,6 +133,8 @@
   .split { grid-template-columns: 1fr; }
   .footGrid { grid-template-columns: 1fr 1fr; }
   .navLinks { display: none; }
+  .menuBtn { display: inline-flex; }
+  .mobileNav { display: flex; }
 }
 @media (max-width: 620px) {
   .grid3, .grid4, .chips, .roles { grid-template-columns: 1fr; }

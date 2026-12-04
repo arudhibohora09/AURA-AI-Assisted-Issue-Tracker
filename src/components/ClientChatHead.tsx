@@ -40,7 +40,7 @@ export default function ClientChatHead() {
       {everOpened && initialMessages && (
         <div style={{ ...panelStyle, display: open ? 'flex' : 'none' }}>
           <div style={headerStyle}>
-            <span>Team Messages</span>
+            <span>Your account manager</span>
             <button style={closeButtonStyle} onClick={() => setOpen(false)} title="Close chat">
               ×
             </button>
@@ -55,7 +55,7 @@ export default function ClientChatHead() {
           />
         </div>
       )}
-      <button style={bubbleStyle} onClick={handleToggle} aria-label="Open team chat" title={open ? 'Close team chat' : 'Open team chat'}>
+      <button style={bubbleStyle} onClick={handleToggle} aria-label="Open chat with your account manager" title={open ? 'Close chat' : 'Chat with your account manager'}>
         💬
         {unread > 0 && <span style={badgeStyle}>{unread}</span>}
       </button>

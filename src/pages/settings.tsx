@@ -6,13 +6,17 @@ import { COLORS } from '@/lib/theme';
 import { MILESTONE_LABELS, REMINDER_LEAD_OPTIONS } from '@/lib/sprintMilestones';
 import { getWorkspaceSettings, type WorkspaceSettingsData } from '@/lib/workspaceSettings';
 import { BS_MONTHS, adToBs } from '@/lib/calendar';
+import { profileFor, WEEKDAYS, type ProfileData } from '@/lib/profileData';
 import AppShell from '@/components/AppShell';
+import Avatar from '@/components/Avatar';
+import PhotoUpload from '@/components/PhotoUpload';
 
 type Props = {
   currentUser: { name: string; role: string };
   isAdmin: boolean;
   workspace: WorkspaceSettingsData;
-  profile: { name: string; username: string; email: string };
+  profile: ProfileData;
+  avatarUrl: string | null;
   today: string;
 };
 
@@ -25,7 +29,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       currentUser: { name: u.name, role: u.role },
       isAdmin: u.role === 'ADMIN',
       workspace: await getWorkspaceSettings(),
-      profile: { name: u.name, username: u.email, email: u.contactEmail ?? '' },
+      profile: profileFor(u),
+      avatarUrl: u.avatarUrl,
       today: new Date().toISOString().slice(0, 10),
     },
   };
@@ -64,7 +69,8 @@ async function patch(body: unknown): Promise<{ ok: boolean; data: any }> {
   }
 }
 
-export default function Settings({ currentUser, isAdmin, workspace: initialWs, profile: initialProfile, today }: Props) {
+export default function Settings({ currentUser, isAdmin, workspace: initialWs, profile: initialProfile, avatarUrl: initialAvatar, today }: Props) {
+  const [avatarUrl, setAvatarUrl] = useState(initialAvatar);
   const [tab, setTab] = useState<Tab>('reminders');
   const [saved, setSaved] = useState(initialWs);
   const [ws, setWs] = useState(initialWs);
@@ -139,7 +145,6 @@ export default function Settings({ currentUser, isAdmin, workspace: initialWs, p
   }
 
   const set = <K extends keyof WorkspaceSettingsData>(k: K, v: WorkspaceSettingsData[K]) => setWs((w) => ({ ...w, [k]: v }));
-  const initial = (profile.name || 'A')[0].toUpperCase();
   const roleLabel = currentUser.role.charAt(0) + currentUser.role.slice(1).toLowerCase().replace('_', ' ');
 
   return (
@@ -251,7 +256,7 @@ export default function Settings({ currentUser, isAdmin, workspace: initialWs, p
           {tab === 'profile' && (
             <section style={cardStyle}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16 }}>
-                <div style={avatarStyle}>{initial}</div>
+                <Avatar name={profile.name} src={avatarUrl} size={72} style={{ boxShadow: `0 0 0 3px #fff, 0 0 0 5px ${COLORS.mint}` }} />
                 <div>
                   <h2 style={{ ...h2Style, margin: 0 }}>Profile</h2>
                   <div style={{ fontSize: 12, color: '#4a4768' }}>
@@ -274,6 +279,48 @@ export default function Settings({ currentUser, isAdmin, workspace: initialWs, p
                 </label>
               </div>
               <p style={{ ...helpStyle, marginTop: 10 }}>Your email is where reminder emails are sent.</p>
+
+              <div style={{ margin: '16px 0 6px' }}>
+                <PhotoUpload target="user" hasPhoto={Boolean(avatarUrl)} label="profile photo" onChange={setAvatarUrl} />
+              </div>
+
+              <h3 style={{ ...h2Style, fontSize: 14, margin: '18px 0 10px' }}>Work</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 14 }}>
+                <label style={fieldStyle}>
+                  Post
+                  <input style={inputStyle} placeholder="e.g. Senior developer" maxLength={100} value={profile.jobTitle} onChange={(e) => setProfile({ ...profile, jobTitle: e.target.value })} />
+                </label>
+                <label style={fieldStyle}>
+                  Company name
+                  <input style={inputStyle} maxLength={150} value={profile.companyName} onChange={(e) => setProfile({ ...profile, companyName: e.target.value })} />
+                </label>
+                <label style={fieldStyle}>
+                  Company phone
+                  <input style={inputStyle} type="tel" maxLength={40} value={profile.companyPhone} onChange={(e) => setProfile({ ...profile, companyPhone: e.target.value })} />
+                </label>
+              </div>
+              <label style={{ ...fieldStyle, marginTop: 14 }}>
+                Company address
+                <input style={inputStyle} maxLength={250} value={profile.companyAddress} onChange={(e) => setProfile({ ...profile, companyAddress: e.target.value })} />
+              </label>
+
+              <div style={{ ...labelStyle, margin: '18px 0 8px' }}>Working days</div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} role="group" aria-label="Working days">
+                {WEEKDAYS.map((label, d) => {
+                  const on = profile.workingDays.includes(d);
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => setProfile({ ...profile, workingDays: on ? profile.workingDays.filter((x) => x !== d) : [...profile.workingDays, d].sort((a, b) => a - b) })}
+                      style={{ padding: '8px 14px', borderRadius: 999, border: `1px solid ${on ? COLORS.primary : COLORS.border}`, background: on ? COLORS.primary : '#fff', color: on ? '#fff' : COLORS.ink, fontWeight: 600, fontSize: 13, cursor: 'pointer' }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
             </section>
           )}
 
@@ -310,7 +357,8 @@ export default function Settings({ currentUser, isAdmin, workspace: initialWs, p
       </div>
 
       <div style={barStyle} role="status">
-        <span style={{ flex: 1, fontSize: 13, color: message && !message.ok ? '#ffb4a8' : '#fff' }}>{message ? message.text : dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
+        <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: message && !message.ok ? COLORS.danger : dirty ? '#F5B342' : COLORS.mint }} />
+        <span style={{ flex: 1, fontSize: 13, fontWeight: 600, color: message && !message.ok ? COLORS.danger : COLORS.ink }}>{message ? message.text : dirty ? 'You have unsaved changes.' : 'All changes saved.'}</span>
         <button type="button" onClick={discard} disabled={!dirty || busy} style={discardStyle}>
           Discard
         </button>
@@ -354,6 +402,6 @@ const segStyle = (on: boolean): CSSProperties => ({ padding: '7px 16px', borderR
 const avatarStyle: CSSProperties = { width: 52, height: 52, borderRadius: '50%', background: COLORS.primary, color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: 20, boxShadow: `0 0 0 2px #fff, 0 0 0 4px ${COLORS.mint}` };
 const fieldStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12, fontWeight: 700, color: COLORS.ink };
 const inputStyle: CSSProperties = { padding: '11px 14px', borderRadius: 12, border: `1px solid ${COLORS.border}`, font: 'inherit', fontSize: 13, fontWeight: 400, background: '#fff' };
-const barStyle: CSSProperties = { position: 'fixed', bottom: 20, left: 'calc(220px + (100vw - 220px - min(760px, 100vw - 300px)) / 2)', width: 'min(760px, calc(100vw - 300px))', display: 'flex', alignItems: 'center', gap: 10, background: COLORS.ink, color: '#fff', borderRadius: 16, padding: '12px 16px', boxShadow: '0 20px 40px rgba(21,19,43,0.3)', zIndex: 30 };
-const discardStyle: CSSProperties = { padding: '9px 18px', borderRadius: 999, border: '1.5px solid rgba(255,255,255,0.5)', background: 'transparent', color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' };
-const saveStyle: CSSProperties = { padding: '9px 18px', borderRadius: 999, border: 'none', background: '#9d93ff', color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' };
+const barStyle: CSSProperties = { position: 'fixed', bottom: 20, left: 'calc(220px + (100vw - 220px - min(760px, 100vw - 300px)) / 2)', width: 'min(760px, calc(100vw - 300px))', display: 'flex', alignItems: 'center', gap: 12, background: '#fff', color: COLORS.ink, border: `1px solid ${COLORS.border}`, borderLeft: `4px solid ${COLORS.primary}`, borderRadius: 14, padding: '10px 14px 10px 16px', boxShadow: '0 10px 30px rgba(21,19,43,0.12)', zIndex: 30 };
+const discardStyle: CSSProperties = { padding: '8px 14px', borderRadius: 10, border: 'none', background: 'transparent', color: '#4a4768', fontWeight: 600, fontSize: 13, cursor: 'pointer', textDecoration: 'underline' };
+const saveStyle: CSSProperties = { padding: '9px 20px', borderRadius: 10, border: 'none', background: COLORS.primary, color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' };

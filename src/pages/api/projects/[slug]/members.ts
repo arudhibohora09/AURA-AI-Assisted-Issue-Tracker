@@ -2,12 +2,9 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { ProjectRole } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser, isStaff } from '@/lib/auth';
+import { teamAccess } from '@/lib/projectTeam';
 
 const PROJECT_ROLES = new Set(Object.values(ProjectRole));
-
-function canManageRoster(role: string) {
-  return role === 'ADMIN' || role === 'PROJECT_MANAGER';
-}
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const { slug } = req.query;
@@ -47,8 +44,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   if (req.method === 'POST') {
-    if (!canManageRoster(user.role)) {
-      return res.status(403).json({ error: 'Only admins and project managers can manage the team' });
+    const access = await teamAccess(user, project.id);
+    if (access === 'none') {
+      return res.status(403).json({ error: 'Only admins, project managers and the project lead can manage the team' });
     }
 
     const { userId, role } = req.body ?? {};
@@ -62,6 +60,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     if (targetUser.role === 'CLIENT') {
       return res.status(400).json({ error: 'Business contacts aren’t added to the internal team roster' });
+    }
+
+    if (access === 'lead') {
+      if (role === 'LEAD') return res.status(403).json({ error: 'Only admins and project managers can assign a project lead' });
+      const existing = await prisma.projectMember.findUnique({ where: { projectId_userId: { projectId: project.id, userId } }, select: { role: true } });
+      if (existing?.role === 'LEAD') return res.status(403).json({ error: 'Only admins and project managers can change a project lead' });
     }
 
     const member = await prisma.projectMember.upsert({

@@ -7,17 +7,14 @@ import type { AttachmentKind } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
 import { createClientMessage } from '@/lib/clientChat';
-import { MAX_UPLOAD_BYTES, UPLOADS_DIR } from '@/lib/chat';
+import { UPLOADS_DIR } from '@/lib/chat';
+import { MAX_CHAT_UPLOAD_BYTES, UPLOAD_FIELD_KINDS } from '@/lib/chatFiles';
 
 export const config = {
   api: { bodyParser: false },
 };
 
-const KIND_BY_FIELD: Record<string, AttachmentKind> = {
-  image: 'IMAGE',
-  file: 'FILE',
-  voice: 'VOICE',
-};
+const KIND_BY_FIELD: Record<string, AttachmentKind> = UPLOAD_FIELD_KINDS;
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -43,7 +40,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const form = formidable({
     uploadDir: dir,
-    maxFileSize: MAX_UPLOAD_BYTES,
+    maxFileSize: MAX_CHAT_UPLOAD_BYTES,
     filename: (_name, ext, part) => `${randomUUID()}${ext || path.extname(part.originalFilename || '')}`,
   });
 
@@ -52,7 +49,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   try {
     [fields, files] = await form.parse(req);
   } catch {
-    return res.status(400).json({ error: 'Upload failed — file may be too large (15MB max)' });
+    return res.status(400).json({ error: 'Upload failed — file may be too large (100MB max)' });
   }
 
   const kindField = Object.keys(KIND_BY_FIELD).find((key) => files[key]);

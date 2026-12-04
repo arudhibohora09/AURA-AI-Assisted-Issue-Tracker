@@ -31,7 +31,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(401).json({ error: 'Invalid email or password' });
   }
 
-  if (user.role !== 'CLIENT' && user.role !== 'ADMIN') {
+  if (user.role !== 'CLIENT' && user.role !== 'ADMIN' && user.role !== 'SALES' && user.role !== 'BUSINESS_MANAGER') {
     return res.status(403).json({ error: 'Staff accounts sign in at /login, not here.' });
   }
 

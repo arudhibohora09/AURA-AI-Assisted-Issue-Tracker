@@ -19,10 +19,10 @@ const STATS: [string, string][] = [
 ];
 
 const BELIEFS: [string, string][] = [
-  ['Progress should be visible.', 'Progress bars, burndowns and a board that shows every stage. If work is moving, you can see it.'],
+  ['Progress should be visible.', 'Progress bars and a board that shows every stage. If work is moving, you can see it.'],
   ['Hand-offs deserve deadlines.', 'Developer to QA, QA to department, then done. Each step gets its own date and reminder.'],
   ['Courtesy over locks.', 'We tell you when someone has a ticket open, so two people don’t do the same work. We never lock you out.'],
-  ['Clients are part of the team.', 'Their own portal, concerns that become real tickets, and a private line to the people doing the work.'],
+  ['Clients are part of the team.', 'Their own portal, a private line to your account manager, and concerns the business team turns into real tickets for the developers.'],
   ['Built for how Nepal keeps time.', 'Bikram Sambat isn’t an afterthought. Switch to BS and pick dates from Baisakh to Chaitra.'],
   ['AI that helps, never blocks.', 'AI drafts reports and spots duplicate bugs, but you always decide. Every suggestion can be dismissed.'],
 ];
@@ -62,7 +62,7 @@ export default function About({ signedIn }: Props) {
           </div>
           <div>
             <p>Software teams juggle too many places: a board in one tool, deadlines in a spreadsheet, chat in another app and client requests buried in email. Work slips in the gaps between them, especially at hand-offs, when a developer passes work to QA or QA passes it back to the client.</p>
-            <p>aura puts all of it in one app and makes progress something you can see: on the board, in the sprint’s burndown and in the ring in our logo.</p>
+            <p>aura puts all of it in one app and makes progress something you can see: on the board, in the sprint’s progress bar and in the ring in our logo.</p>
             <div className={s.placeholder}>[Add your founding story here: when you started aura, who started it, and the moment that made you build it.]</div>
           </div>
         </div>

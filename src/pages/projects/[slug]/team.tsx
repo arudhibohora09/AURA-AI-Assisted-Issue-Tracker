@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ProjectRole } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/auth';
+import { teamAccess } from '@/lib/projectTeam';
 import { COLORS } from '@/lib/theme';
 import AppShell from '@/components/AppShell';
 
@@ -17,6 +18,8 @@ type Props = {
   members: Member[];
   activeUsers: ActiveUser[];
   canManage: boolean;
+  /** A project lead manages developers and QA but cannot assign leads. */
+  canAssignLead: boolean;
 };
 
 export const getServerSideProps: GetServerSideProps<Props> = async (context) => {
@@ -29,7 +32,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   const project = await prisma.project.findUnique({ where: { slug } });
   if (!project) return { notFound: true };
 
-  const canManage = session.user.role === 'ADMIN' || session.user.role === 'PROJECT_MANAGER';
+  const access = await teamAccess(session.user, project.id);
+  const canManage = access !== 'none';
 
   const [members, activeUsers] = await Promise.all([
     prisma.projectMember.findMany({ where: { projectId: project.id }, include: { user: true }, orderBy: { createdAt: 'asc' } }),
@@ -45,6 +49,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       members: members.map((m) => ({ id: m.id, role: m.role, userId: m.user.id, name: m.user.name, email: m.user.email })),
       activeUsers: activeUsers.map((u) => ({ id: u.id, name: u.name, email: u.email })),
       canManage,
+      canAssignLead: access === 'full',
     },
   };
 };
@@ -56,7 +61,7 @@ function initials(name: string) {
   return name.split(' ').map((p) => p[0]).slice(0, 2).join('').toUpperCase();
 }
 
-export default function ProjectTeam({ currentUser, project, members: initialMembers, activeUsers, canManage }: Props) {
+export default function ProjectTeam({ currentUser, project, members: initialMembers, activeUsers, canManage, canAssignLead }: Props) {
   const [members, setMembers] = useState(initialMembers);
   const [userId, setUserId] = useState(activeUsers[0]?.id ?? '');
   const [role, setRole] = useState<ProjectRole>('DEVELOPER');
@@ -91,6 +96,25 @@ export default function ProjectTeam({ currentUser, project, members: initialMemb
     }
   }
 
+  async function changeRole(memberId: string, newRole: ProjectRole) {
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${project.slug}/members/${memberId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: newRole }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || 'Failed to update role');
+        return;
+      }
+      setMembers((prev) => prev.map((m) => (m.id === memberId ? { ...m, role: data.member.role } : m)));
+    } catch {
+      setError('Network error');
+    }
+  }
+
   async function removeMember(memberId: string) {
     setError(null);
     try {
@@ -113,6 +137,15 @@ export default function ProjectTeam({ currentUser, project, members: initialMemb
       </Link>
       <h1 style={{ color: COLORS.ink, marginTop: 4 }}>{project.name} Team</h1>
 
+      <p style={{ margin: '4px 0 0', fontSize: 13, color: '#4a4768' }}>
+        {byRole.get('LEAD')!.length > 0 ? `Project lead: ${byRole.get('LEAD')!.map((m) => m.name).join(', ')}. ` : 'No project lead yet. '}
+        {canAssignLead
+          ? 'Add people below; set someone’s role to Lead to make them the project lead.'
+          : canManage
+            ? 'You lead this project: add or remove developers and QA below.'
+            : 'Only an admin, a project manager or this project’s lead can change the team.'}
+      </p>
+
       {error && (
         <p style={{ color: COLORS.danger, background: COLORS.dangerBg, padding: '8px 12px', borderRadius: 4 }}>{error}</p>
       )}
@@ -127,7 +160,7 @@ export default function ProjectTeam({ currentUser, project, members: initialMemb
             ))}
           </select>
           <select value={role} onChange={(e) => setRole(e.target.value as ProjectRole)} style={selectStyle} title="Choose a project role">
-            {ROLE_ORDER.map((r) => (
+            {ROLE_ORDER.filter((r) => canAssignLead || r !== 'LEAD').map((r) => (
               <option key={r} value={r}>
                 {ROLE_LABELS[r]}
               </option>
@@ -151,7 +184,16 @@ export default function ProjectTeam({ currentUser, project, members: initialMemb
                     <div style={{ fontWeight: 600, fontSize: 13 }}>{m.name}</div>
                     <div style={{ color: '#888', fontSize: 12 }}>{m.email}</div>
                   </div>
-                  {canManage && (
+                  {canManage && (canAssignLead || m.role !== 'LEAD') && (
+                    <select value={m.role} onChange={(e) => changeRole(m.id, e.target.value as ProjectRole)} style={{ ...selectStyle, padding: '4px 6px', fontSize: 12 }} title="Change this person's project role" aria-label={`Role for ${m.name}`}>
+                      {ROLE_ORDER.filter((x) => canAssignLead || x !== 'LEAD').map((x) => (
+                        <option key={x} value={x}>
+                          {x === 'DEVELOPER' ? 'Developer' : ROLE_LABELS[x]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {canManage && (canAssignLead || m.role !== 'LEAD') && (
                     <button onClick={() => removeMember(m.id)} style={removeButtonStyle} title="Remove from project">
                       ×
                     </button>

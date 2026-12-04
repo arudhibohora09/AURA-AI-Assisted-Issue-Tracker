@@ -1,8 +1,9 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { AttachmentKind, TaskPriority } from '@prisma/client';
+import type { TaskPriority } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
 import { notifyUsers } from '@/lib/notify';
+import { bdRecipients, deskLink, serializeConcern } from '@/lib/clientDesk';
 
 const URGENCY_TO_PRIORITY: Record<string, TaskPriority> = {
   LOW: 'LOW',
@@ -10,48 +11,7 @@ const URGENCY_TO_PRIORITY: Record<string, TaskPriority> = {
   HIGH: 'URGENT',
 };
 
-type ConcernAttachment = {
-  id: string;
-  kind: AttachmentKind;
-  storagePath: string;
-  filename: string;
-  mimeType: string;
-  sizeBytes: number;
-  caption: string | null;
-};
-
-type ConcernRow = {
-  id: string;
-  name: string;
-  description: string;
-  status: string;
-  priority: string;
-  createdAt: Date;
-  projectName?: string;
-  attachments: ConcernAttachment[];
-};
-
-function serialize(c: ConcernRow) {
-  return {
-    id: c.id,
-    name: c.name,
-    description: c.description,
-    status: c.status,
-    priority: c.priority,
-    createdAt: c.createdAt.toISOString(),
-    ...(c.projectName ? { projectName: c.projectName } : {}),
-    attachments: c.attachments.map((a) => ({
-      id: a.id,
-      kind: a.kind,
-      url: `/api/uploads/${a.storagePath}`,
-      filename: a.filename,
-      mimeType: a.mimeType,
-      sizeBytes: a.sizeBytes,
-      caption: a.caption,
-    })),
-  };
-}
-
+/** A client's own concerns (GET) and raising a new one (POST). It goes to the business development team, never to developers. */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const user = await getCurrentUser(req);
   if (!user) {
@@ -64,23 +24,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const profile = await prisma.clientProfile.findUnique({ where: { userId: user.id }, include: { project: true } });
 
   if (req.method === 'GET') {
-    if (profile) {
-      const concerns = await prisma.task.findMany({
-        where: { projectId: profile.projectId, createdById: user.id, taskType: 'CLIENT_CONCERN' },
-        orderBy: { createdAt: 'desc' },
-        include: { attachments: true },
-      });
-      return res.status(200).json({ concerns: concerns.map(serialize) });
-    }
-
-    // Admin with no business profile of their own — sees only concerns they personally
-    // raised while testing, never other clients' concerns (those stay private to each client).
-    const concerns = await prisma.task.findMany({
-      where: { taskType: 'CLIENT_CONCERN', createdById: user.id },
+    // Admin with no business profile of their own sees only what they raised while previewing.
+    const concerns = await prisma.clientConcern.findMany({
+      where: { clientUserId: user.id },
       orderBy: { createdAt: 'desc' },
-      include: { project: true, attachments: true },
+      include: { attachments: true, task: { select: { status: true } }, project: { select: { name: true } } },
     });
-    return res.status(200).json({ concerns: concerns.map((c) => serialize({ ...c, projectName: c.project.name })) });
+    return res.status(200).json({ concerns: concerns.map((c) => serializeConcern({ ...c, status: c.status, projectName: profile ? undefined : c.project.name })) });
   }
 
   if (req.method === 'POST') {
@@ -90,62 +40,36 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     const priority = URGENCY_TO_PRIORITY[typeof urgency === 'string' ? urgency : 'NORMAL'] ?? 'NORMAL';
 
-    let targetProjectId: string;
-    let targetProjectName: string;
-    let targetProjectSlug: string;
+    let project: { id: string; name: string };
     let raisedByLabel: string;
-
     if (profile) {
-      targetProjectId = profile.projectId;
-      targetProjectName = profile.project.name;
-      targetProjectSlug = profile.project.slug;
+      project = profile.project;
       raisedByLabel = profile.companyName;
     } else {
       if (typeof bodyProjectId !== 'string' || !bodyProjectId.trim()) {
         return res.status(400).json({ error: 'projectId is required when previewing without a business profile' });
       }
-      const project = await prisma.project.findUnique({ where: { id: bodyProjectId } });
-      if (!project) {
-        return res.status(404).json({ error: 'Project not found' });
-      }
-      targetProjectId = project.id;
-      targetProjectName = project.name;
-      targetProjectSlug = project.slug;
+      const found = await prisma.project.findUnique({ where: { id: bodyProjectId } });
+      if (!found) return res.status(404).json({ error: 'Project not found' });
+      project = found;
       raisedByLabel = `${user.name} (admin preview)`;
     }
 
-    const concern = await prisma.task.create({
-      data: {
-        projectId: targetProjectId,
-        name: subject.trim(),
-        description: description.trim(),
-        taskType: 'CLIENT_CONCERN',
-        priority,
-        createdById: user.id,
-        statusEvents: {
-          create: { fromStatus: null, toStatus: 'BACKLOG', changedById: user.id },
-        },
-      },
+    const concern = await prisma.clientConcern.create({
+      data: { projectId: project.id, clientUserId: user.id, subject: subject.trim(), description: description.trim(), priority },
+      include: { attachments: true, task: { select: { status: true } } },
     });
 
-    // Notify this project's own team (its roster in ProjectMember) so the people actually
-    // staffed on it hear about a client bug immediately, not just global admins/PMs.
-    const [globalStaff, projectMembers] = await Promise.all([
-      prisma.user.findMany({ where: { isActive: true, role: { in: ['ADMIN', 'PROJECT_MANAGER'] } }, select: { id: true } }),
-      prisma.projectMember.findMany({ where: { projectId: targetProjectId }, select: { userId: true } }),
-    ]);
-    const recipientIds = [...new Set([...globalStaff.map((s) => s.id), ...projectMembers.map((m) => m.userId)])];
+    // The business development team hears about it; developers do not until BD forwards it.
     await notifyUsers(
-      recipientIds,
+      await bdRecipients(project.id, user.id),
       user.id,
       'ASSIGNMENT',
-      `${raisedByLabel} raised a concern on ${targetProjectName}: "${concern.name}"`,
-      `/projects/${targetProjectSlug}/tasks/${concern.id}`
+      `${raisedByLabel} raised a concern on ${project.name}: "${concern.subject}"`,
+      await deskLink(user.id)
     );
 
-    return res.status(201).json({
-      concern: serialize({ ...concern, projectName: profile ? undefined : targetProjectName, attachments: [] }),
-    });
+    return res.status(201).json({ concern: serializeConcern({ ...concern, status: concern.status, projectName: profile ? undefined : project.name }) });
   }
 
   res.setHeader('Allow', 'GET, POST');

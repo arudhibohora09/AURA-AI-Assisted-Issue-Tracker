@@ -28,6 +28,8 @@ Create a `.env` file in the project root.
 | `OPENAI_API_KEY` | for OpenAI | Enables AI features |
 | `OLLAMA_BASE_URL` | no | Default `http://localhost:11434/v1` |
 | `OLLAMA_MODEL` | no | Default `llama3.2` |
+| `OLLAMA_VISION_MODEL` | no | Model that reads screenshots in the bug-report writer. Default `llama3.2-vision`; run `ollama pull llama3.2-vision` once (about 8 GB). With OpenAI the default is `gpt-4o-mini`, or set `OPENAI_VISION_MODEL` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | no | Outgoing e-mail for client logins, lead replies and invoices. Without them those e-mails are skipped and the screen says so |
 
 The socket server refuses to start without `SESSION_SECRET` and `INTERNAL_RELAY_SECRET`.
 
@@ -54,7 +56,19 @@ If you change `prisma/schema.prisma`, run `npx prisma migrate dev --name <change
 
 ## First login
 
-Staff sign in at `/login`, clients at `/business/login`. A built-in `admin` / `admin` account is created on first use of either screen. Change it immediately in any shared environment. Admins can then create users at `/admin/users` and business accounts at `/admin/business`.
+Staff sign in at `/login`, clients at `/business/login`. A built-in `admin` / `admin` account is created on first use of either screen. Change it immediately in any shared environment. Admins can then create staff users at `/admin/users` and client companies in the Directory (`/business/team/directory`). The business manager adds BD members at `/business/team/members`.
+
+## GitHub (optional)
+
+Open a project's **Development** page to get the webhook address (`https://<your-host>/api/webhooks/github`) and a per-project secret, then add the webhook in the GitHub repository. The host must be reachable from the internet, so GitHub cannot reach `localhost`; use a public address or a tunnel while testing. The ticket key and the repository can also be set from the new-sprint form. See [FEATURES.md](FEATURES.md#6-developers-and-github).
+
+## Reminders and e-mail
+
+Reminders appear in the notification bell without any setup. To also send them by e-mail, set the `SMTP_*` variables, turn e-mail on at **Settings > Reminders** (admin) and make sure each person has an e-mail on their profile. See [FEATURES.md](FEATURES.md#5-sprint-planning).
+
+## Files
+
+Chat attachments and project documents are written to `uploads/` in the project root and served only through `/api/uploads/...` after an access check. Back this folder up together with the database, and keep it out of source control.
 
 ## Troubleshooting
 

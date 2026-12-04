@@ -12,7 +12,43 @@ enum UserRole {
   DEVELOPER
   QA
   SALES
+  /// Head of the business development team: sees every lead and client, assigns work, runs plans and billing.
+  BUSINESS_MANAGER
   CLIENT
+}
+
+enum BillingInterval {
+  MONTHLY
+  YEARLY
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELLED
+}
+
+enum SubscriptionEventType {
+  STARTED
+  UPGRADED
+  DOWNGRADED
+  CHANGED
+  CANCELLED
+  REACTIVATED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PAID
+  VOID
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  WON
+  LOST
 }
 
 enum TaskStatus {
@@ -46,6 +82,15 @@ enum TaskType {
   IMPROVEMENT
   CHANGE_REQUEST
   ISSUE
+}
+
+/// Which of the four version numbers (X.Y.Z.A) a release raised. FIRST is the project's starting version.
+enum ReleaseLevel {
+  FIRST
+  MAJOR
+  MINOR
+  BUGFIX
+  PATCH
 }
 
 enum SprintStatus {
@@ -89,33 +134,53 @@ enum DeployTarget {
 }
 
 model User {
-  id           String    @id @default(cuid())
-  name         String
-  email        String    @unique
-  passwordHash String
-  role         UserRole  @default(DEVELOPER)
-  isActive     Boolean   @default(true)
-  avatarUrl    String?
+  id               String   @id @default(cuid())
+  name             String
+  email            String   @unique
+  passwordHash     String
+  role             UserRole @default(DEVELOPER)
+  isActive         Boolean  @default(true)
+  avatarUrl        String?
   /// How many days before a sprint milestone this user wants a reminder (Settings page).
-  reminderLeadDays Int    @default(1)
+  reminderLeadDays Int      @default(1)
   /// Real address for reminder emails. `email` doubles as the login username (e.g. "admin").
-  contactEmail String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  contactEmail     String?
+  /// Job title / post shown on the profile (Settings > Profile).
+  jobTitle         String?
+  companyName      String?
+  companyAddress   String?
+  companyPhone     String?
+  /// Days this person works, 0 = Sunday … 6 = Saturday.
+  workingDays      Int[]    @default([1, 2, 3, 4, 5])
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
-  createdTasks     Task[]            @relation("TaskCreatedBy")
-  assignments      TaskAssignee[]
-  statusChanges    TaskStatusEvent[]
-  timeLogs         TimeLogEntry[]
-  comments         Comment[]
-  projectMessages  ProjectMessage[]
-  notifications    Notification[]
-  projectMemberships ProjectMember[]
-  taskPresences      TaskPresence[]
-  clientProfile      ClientProfile?
-  clientThreadMessages ClientMessage[] @relation("ClientMessageClient")
-  sentClientMessages   ClientMessage[] @relation("ClientMessageSender")
-  sprintsCreated       Sprint[]        @relation("SprintCreatedBy")
+  createdTasks         Task[]                  @relation("TaskCreatedBy")
+  assignments          TaskAssignee[]
+  statusChanges        TaskStatusEvent[]
+  timeLogs             TimeLogEntry[]
+  comments             Comment[]
+  projectMessages      ProjectMessage[]
+  projectDocuments     ProjectDocument[]
+  notifications        Notification[]
+  projectMemberships   ProjectMember[]
+  taskPresences        TaskPresence[]
+  clientProfile        ClientProfile?
+  subscriptionEvents   SubscriptionEvent[]     @relation("SubscriptionEventBy")
+  invoicesCreated      Invoice[]               @relation("InvoiceCreatedBy")
+  clientThreadMessages ClientMessage[]         @relation("ClientMessageClient")
+  sentClientMessages   ClientMessage[]         @relation("ClientMessageSender")
+  sprintsCreated       Sprint[]                @relation("SprintCreatedBy")
+  ownedLeads           Lead[]                  @relation("LeadOwner")
+  ownedClients         ClientProfile[]         @relation("ClientOwner")
+  businessProjects     ProjectBusinessMember[]
+  leadMessages         LeadMessage[]           @relation("LeadMessageSender")
+  clientConcerns       ClientConcern[]         @relation("ConcernClient")
+  forwardedConcerns    ClientConcern[]         @relation("ConcernForwardedBy")
+  bdMessages           BdMessage[]
+  directThreadsA       DirectThread[]          @relation("DirectThreadA")
+  directThreadsB       DirectThread[]          @relation("DirectThreadB")
+  directMessages       DirectMessage[]         @relation("DirectMessageSender")
 }
 
 /// One row (id "default") of workspace-wide preferences, edited on the Settings page.
@@ -135,7 +200,6 @@ model WorkspaceSettings {
   updatedAt           DateTime @updatedAt
 }
 
-
 model Notification {
   id        String           @id @default(cuid())
   userId    String
@@ -154,42 +218,75 @@ model Notification {
 }
 
 model Project {
-  id          String   @id @default(cuid())
-  name        String
-  slug        String   @unique
-  clientName  String
-  description String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id           String       @id @default(cuid())
+  name         String
+  slug         String       @unique
+  clientName   String
+  description  String?
+  /// Workflow stages this project uses (board columns / status choices). Chosen at creation,
+  /// so a meeting or miscellaneous project can run a short Todo -> Completed flow.
+  stages       TaskStatus[] @default([BACKLOG, TASK_BREAKDOWN, TODO, IN_PROGRESS, TESTING_IN_DEVELOPMENT, READY_FOR_STAGING, READY_FOR_TESTING, QA_TESTING, VERIFICATION, COMPLETED, REVERTED])
+  /// Overall project duration, entered at creation.
+  startDate    DateTime?
+  endDate      DateTime?
+  /// Public key for this project's website contact form. Null until website lead capture is switched on.
+  leadKey      String?      @unique
+  /// Websites allowed to post to the lead endpoint (browser origins). Empty means any website with the key.
+  leadOrigins  String[]     @default([])
+  /// Ticket-key prefix (e.g. "AURA" -> AURA-42). Developers put the key in branch names, commits and PR titles.
+  keyPrefix    String?      @unique
+  /// GitHub repository ("owner/repo") whose events drive this project's tickets, and the secret that signs them.
+  githubRepo   String?      @unique
+  githubSecret String?
+  /// Honour "#comment / #time / #done" commands in commit messages.
+  smartCommits Boolean      @default(true)
+  /// The version the first production release gets (X.Y.Z.A). Can be changed until a release exists.
+  startVersion String       @default("1.0.0.0")
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
 
-  tags            Tag[]
-  tasks           Task[]
-  messages        ProjectMessage[]
-  members         ProjectMember[]
-  clientProfiles  ClientProfile[]
-  clientMessages  ClientMessage[]
-  sprints         Sprint[]
+  environments     DevEnvironment[]
+  devLinks         DevLink[]
+  githubDeliveries GithubDelivery[]
+  releases         Release[]
+  meetings         ProjectMeeting[]
+  leads            Lead[]
+  businessMembers  ProjectBusinessMember[]
+  clientConcerns   ClientConcern[]
+  tags             Tag[]
+  tasks            Task[]
+  messages         ProjectMessage[]
+  members          ProjectMember[]
+  clientProfiles   ClientProfile[]
+  clientMessages   ClientMessage[]
+  sprints          Sprint[]
+  bdMessages       BdMessage[]
+  documents        ProjectDocument[]
 }
 
 /// A fixed-window body of work scoped to one project. Tasks opt into a sprint via
 /// Task.sprintId; progress is always computed live from those tasks' current status
 /// (never stored redundantly), same philosophy as the rest of the app's analytics.
 model Sprint {
-  id          String   @id @default(cuid())
-  projectId   String
-  name        String
-  goal        String?
-  status      SprintStatus @default(PLANNED)
-  startDate   DateTime
+  id                String       @id @default(cuid())
+  projectId         String
+  name              String
+  goal              String?
+  status            SprintStatus @default(PLANNED)
+  /// Stages this sprint's tasks move through (a subset of the project's stages).
+  stages            TaskStatus[] @default([BACKLOG, TASK_BREAKDOWN, TODO, IN_PROGRESS, TESTING_IN_DEVELOPMENT, READY_FOR_STAGING, READY_FOR_TESTING, QA_TESTING, VERIFICATION, COMPLETED, REVERTED])
+  /// The stage at which the sprint is considered finished: tasks here (or later) count as done.
+  endStage          TaskStatus   @default(COMPLETED)
+  startDate         DateTime
   /// Developers hand their work to QA by this date.
   devSubmissionDate DateTime?
   /// QA hands the sprint over to the department by this date. endDate is the final sprint deadline.
   qaHandoverDate    DateTime?
-  endDate     DateTime
-  completedAt DateTime?
-  createdById String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  endDate           DateTime
+  completedAt       DateTime?
+  createdById       String
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
 
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   createdBy User    @relation("SprintCreatedBy", fields: [createdById], references: [id])
@@ -209,9 +306,9 @@ model ClientMessage {
   mentionedUserIds String[] @default([])
   createdAt        DateTime @default(now())
 
-  project     Project                    @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  clientUser  User                       @relation("ClientMessageClient", fields: [clientUserId], references: [id], onDelete: Cascade)
-  sender      User                       @relation("ClientMessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+  project     Project                   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  clientUser  User                      @relation("ClientMessageClient", fields: [clientUserId], references: [id], onDelete: Cascade)
+  sender      User                      @relation("ClientMessageSender", fields: [senderId], references: [id], onDelete: Cascade)
   attachments ClientMessageAttachment[]
 
   @@index([projectId, clientUserId, createdAt])
@@ -243,8 +340,13 @@ model ClientProfile {
   notes       String?
   createdAt   DateTime @default(now())
 
-  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  /// The business development member responsible for this client.
+  ownerId      String?
+  owner        User?         @relation("ClientOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  subscription Subscription?
+  invoices     Invoice[]
 
   @@index([projectId])
 }
@@ -268,50 +370,154 @@ model Tag {
   projectId String
   createdAt DateTime @default(now())
 
-  project Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   tasks   TaskTag[]
 
   @@unique([projectId, name])
 }
 
 model Task {
-  id               String       @id @default(cuid())
-  number           Int          @unique @default(autoincrement())
+  id               String        @id @default(cuid())
+  number           Int           @unique @default(autoincrement())
   projectId        String
   parentTaskId     String?
   sprintId         String?
   name             String
   description      String
   rawDescription   String?
-  status           TaskStatus   @default(BACKLOG)
-  priority         TaskPriority @default(NORMAL)
-  taskType         TaskType     @default(FEATURE)
+  status           TaskStatus    @default(BACKLOG)
+  priority         TaskPriority  @default(NORMAL)
+  taskType         TaskType      @default(FEATURE)
   deadline         DateTime?
   estimatedMinutes Int?
   storyPoints      Int?
-  isHalted         Boolean      @default(false)
+  isHalted         Boolean       @default(false)
   riskLevel        RiskLevel?
   deployTarget     DeployTarget?
   aiSummary        String?
+  /// A lead marked this ticket as a structural or architectural change: a release containing it raises X.
+  architecturalChange Boolean    @default(false)
+  /// The release (version) this ticket shipped in, set when a production release is identified.
+  releaseId        String?
   createdById      String
-  createdAt        DateTime     @default(now())
-  updatedAt        DateTime     @updatedAt
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
 
-  project      Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  createdBy    User              @relation("TaskCreatedBy", fields: [createdById], references: [id])
-  parentTask   Task?             @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
-  subtasks     Task[]            @relation("TaskSubtasks")
-  sprint       Sprint?           @relation(fields: [sprintId], references: [id], onDelete: SetNull)
-  tags         TaskTag[]
-  assignees    TaskAssignee[]
-  statusEvents TaskStatusEvent[]
-  timeLogs     TimeLogEntry[]
-  comments     Comment[]
-  attachments  TaskAttachment[]
-  presence     TaskPresence?
+  release       Release?          @relation(fields: [releaseId], references: [id], onDelete: SetNull)
+  project       Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy     User              @relation("TaskCreatedBy", fields: [createdById], references: [id])
+  parentTask    Task?             @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
+  subtasks      Task[]            @relation("TaskSubtasks")
+  sprint        Sprint?           @relation(fields: [sprintId], references: [id], onDelete: SetNull)
+  tags          TaskTag[]
+  assignees     TaskAssignee[]
+  statusEvents  TaskStatusEvent[]
+  timeLogs      TimeLogEntry[]
+  comments      Comment[]
+  attachments   TaskAttachment[]
+  presence      TaskPresence?
+  devLinks      DevLink[]
+  clientConcern ClientConcern?
 
   @@index([parentTaskId])
   @@index([sprintId])
+  @@index([releaseId])
+}
+
+/// A production release identified from GitHub: a successful production deployment, or commits reaching the
+/// production branch. Its version is X.Y.Z.A (major, minor, bug fix, patch) and is raised automatically.
+model Release {
+  id         String       @id @default(cuid())
+  projectId  String
+  version    String
+  major      Int
+  minor      Int
+  bugfix     Int
+  patch      Int
+  /// Which number this release raised.
+  level      ReleaseLevel
+  /// Deployment id or "push:<sha>": the same GitHub delivery never makes two releases.
+  externalId String?
+  sha        String?
+  environment String?
+  createdAt  DateTime     @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@unique([projectId, version])
+  @@unique([projectId, externalId])
+  @@index([projectId, createdAt])
+}
+
+enum EnvironmentType {
+  DEVELOPMENT
+  TESTING
+  STAGING
+  PRODUCTION
+}
+
+enum DevLinkKind {
+  BRANCH
+  COMMIT
+  PULL_REQUEST
+  DEPLOYMENT
+}
+
+/// A deploy target of a project (Dev, Staging, Production) and the branch that ships to it.
+model DevEnvironment {
+  id        String          @id @default(cuid())
+  projectId String
+  name      String
+  type      EnvironmentType
+  branch    String?
+  createdAt DateTime        @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, name])
+}
+
+/// Work reported by GitHub that mentions a ticket key: a branch, commit, pull request or deployment.
+model DevLink {
+  id          String      @id @default(cuid())
+  projectId   String
+  taskId      String
+  kind        DevLinkKind
+  /// Branch name, commit sha, PR number or deployment id - unique per ticket and kind.
+  externalId  String
+  title       String
+  url         String?
+  /// open / merged / closed for PRs; success / failure / in_progress for deployments.
+  state       String?
+  author      String?
+  /// Branch the work is on (head branch for PRs).
+  branch      String?
+  /// Branch a PR merges into.
+  baseBranch  String?
+  sha         String?
+  environment String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task    Task    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, kind, externalId])
+  @@index([projectId, kind, baseBranch])
+}
+
+/// GitHub deliveries already processed (GitHub retries), kept for the project's event log.
+model GithubDelivery {
+  id        String   @id
+  projectId String
+  event     String
+  summary   String?
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
 }
 
 /// Who currently has a task open — one row per task, overwritten as staff move between
@@ -326,6 +532,87 @@ model TaskPresence {
 
   task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// Where a client's concern stands with the business development team (the client only ever talks to BD).
+enum ConcernStatus {
+  NEW
+  FORWARDED
+  RESOLVED
+  DECLINED
+}
+
+/// An issue a client raised in their portal. Developers never see it: BD reads it, then forwards it
+/// to the project as a normal ticket (`taskId`) with their own brief.
+model ClientConcern {
+  id            String        @id @default(cuid())
+  projectId     String
+  clientUserId  String
+  subject       String
+  description   String
+  priority      TaskPriority  @default(NORMAL)
+  status        ConcernStatus @default(NEW)
+  /// The developer ticket this was forwarded as.
+  taskId        String?       @unique
+  forwardedById String?
+  forwardedAt   DateTime?
+  /// What BD tells the client when they resolve or decline the concern.
+  resolution    String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  project     Project                   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  clientUser  User                      @relation("ConcernClient", fields: [clientUserId], references: [id], onDelete: Cascade)
+  forwardedBy User?                     @relation("ConcernForwardedBy", fields: [forwardedById], references: [id], onDelete: SetNull)
+  task        Task?                     @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  attachments ClientConcernAttachment[]
+
+  @@index([projectId, status])
+  @@index([clientUserId, createdAt])
+}
+
+/// The working thread between a project's developers and the business development team.
+/// Clients never see it; it is where BD and developers talk about the issues BD forwards.
+model BdMessage {
+  id               String   @id @default(cuid())
+  projectId        String
+  senderId         String
+  body             String
+  mentionedUserIds String[] @default([])
+  createdAt        DateTime @default(now())
+
+  project     Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sender      User                  @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  attachments BdMessageAttachment[]
+
+  @@index([projectId, createdAt])
+}
+
+model BdMessageAttachment {
+  id          String         @id @default(cuid())
+  messageId   String
+  kind        AttachmentKind
+  storagePath String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  createdAt   DateTime       @default(now())
+
+  message BdMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+}
+
+model ClientConcernAttachment {
+  id          String         @id @default(cuid())
+  concernId   String
+  kind        AttachmentKind
+  storagePath String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  caption     String?
+  createdAt   DateTime       @default(now())
+
+  concern ClientConcern @relation(fields: [concernId], references: [id], onDelete: Cascade)
 }
 
 model TaskAttachment {
@@ -373,8 +660,8 @@ model ProjectMessage {
   mentionedUserIds String[]
   createdAt        DateTime @default(now())
 
-  project     Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  author      User                 @relation(fields: [authorId], references: [id])
+  project     Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author      User                @relation(fields: [authorId], references: [id])
   attachments MessageAttachment[]
 
   @@index([projectId, createdAt])
@@ -394,12 +681,12 @@ model MessageAttachment {
 }
 
 model TaskStatusEvent {
-  id          String     @id @default(cuid())
+  id          String      @id @default(cuid())
   taskId      String
   fromStatus  TaskStatus?
   toStatus    TaskStatus
   changedById String
-  changedAt   DateTime   @default(now())
+  changedAt   DateTime    @default(now())
   note        String?
 
   task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
@@ -428,4 +715,223 @@ model TaskAssignee {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([taskId, userId])
+}
+
+/// A scheduled client meetup / meeting session. Every staff member on the project is reminded
+/// ahead of startsAt (see lib/reminders.ts).
+model ProjectMeeting {
+  id        String    @id @default(cuid())
+  projectId String
+  title     String
+  startsAt  DateTime
+  endsAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, startsAt])
+}
+
+/// A new-client enquiry, created by the public contact form and worked by the business development team.
+model Lead {
+  id              String     @id @default(cuid())
+  name            String
+  email           String
+  company         String?
+  teamSize        String?
+  topic           String?
+  status          LeadStatus @default(NEW)
+  ownerId         String?
+  /// The project (website) whose contact form this enquiry came from. Null for aura's own site.
+  projectId       String?
+  notes           String?
+  /// Set once the lead has been turned into a client portal account.
+  clientProfileId String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  owner    User?         @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  project  Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  messages LeadMessage[]
+
+  @@index([status, createdAt])
+  @@index([projectId])
+}
+
+/// One entry in a lead's conversation: the enquiry itself (inbound) or a reply from the team (outbound).
+model LeadMessage {
+  id        String   @id @default(cuid())
+  leadId    String
+  inbound   Boolean
+  subject   String?
+  body      String
+  senderId  String?
+  /// True when the reply was actually emailed (needs SMTP); false when only logged.
+  emailed   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  lead   Lead  @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  sender User? @relation("LeadMessageSender", fields: [senderId], references: [id], onDelete: SetNull)
+
+  @@index([leadId, createdAt])
+}
+
+/// A subscription package the business offers. Amounts are in minor units (paisa / cents).
+model Plan {
+  id          String          @id @default(cuid())
+  name        String
+  description String?
+  amount      Int
+  currency    String          @default("NPR")
+  interval    BillingInterval @default(MONTHLY)
+  isActive    Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  subscriptions Subscription[]
+}
+
+/// A client's current package. One row per client; changes are recorded as SubscriptionEvents.
+model Subscription {
+  id              String             @id @default(cuid())
+  clientProfileId String             @unique
+  planId          String
+  status          SubscriptionStatus @default(ACTIVE)
+  startedAt       DateTime           @default(now())
+  cancelledAt     DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  client ClientProfile       @relation(fields: [clientProfileId], references: [id], onDelete: Cascade)
+  plan   Plan                @relation(fields: [planId], references: [id])
+  events SubscriptionEvent[]
+}
+
+model SubscriptionEvent {
+  id             String                @id @default(cuid())
+  subscriptionId String
+  type           SubscriptionEventType
+  fromPlanName   String?
+  toPlanName     String?
+  note           String?
+  byId           String?
+  createdAt      DateTime              @default(now())
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  by           User?        @relation("SubscriptionEventBy", fields: [byId], references: [id], onDelete: SetNull)
+
+  @@index([subscriptionId, createdAt])
+}
+
+model Invoice {
+  id              String        @id @default(cuid())
+  number          Int           @unique @default(autoincrement())
+  clientProfileId String
+  status          InvoiceStatus @default(DRAFT)
+  currency        String        @default("NPR")
+  issueDate       DateTime      @default(now())
+  dueDate         DateTime
+  notes           String?
+  sentAt          DateTime?
+  paidAt          DateTime?
+  createdById     String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  client    ClientProfile @relation(fields: [clientProfileId], references: [id], onDelete: Cascade)
+  createdBy User?         @relation("InvoiceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  items     InvoiceItem[]
+
+  @@index([clientProfileId, createdAt])
+}
+
+model InvoiceItem {
+  id          String @id @default(cuid())
+  invoiceId   String
+  description String
+  quantity    Int    @default(1)
+  /// Minor units.
+  unitAmount  Int
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+}
+
+/// Which business development members work on which project. The business manager and admins see every project;
+/// a member only sees the ones they are assigned to here.
+model ProjectBusinessMember {
+  id        String   @id @default(cuid())
+  projectId String
+  userId    String
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([userId])
+}
+
+/// A private conversation between two staff members. The pair is stored with the smaller user id first.
+model DirectThread {
+  id              String    @id @default(cuid())
+  userAId         String
+  userBId         String
+  lastMessageAt   DateTime  @default(now())
+  userALastReadAt DateTime?
+  userBLastReadAt DateTime?
+  createdAt       DateTime  @default(now())
+
+  userA    User            @relation("DirectThreadA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB    User            @relation("DirectThreadB", fields: [userBId], references: [id], onDelete: Cascade)
+  messages DirectMessage[]
+
+  @@unique([userAId, userBId])
+  @@index([userAId, lastMessageAt])
+  @@index([userBId, lastMessageAt])
+}
+
+model DirectMessage {
+  id        String   @id @default(cuid())
+  threadId  String
+  senderId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  thread      DirectThread              @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  sender      User                      @relation("DirectMessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+  attachments DirectMessageAttachment[]
+
+  @@index([threadId, createdAt])
+}
+
+model DirectMessageAttachment {
+  id          String         @id @default(cuid())
+  messageId   String
+  kind        AttachmentKind
+  storagePath String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  createdAt   DateTime       @default(now())
+
+  message DirectMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+}
+
+/// A document filed in a project's library: specs, contracts, reports and other files kept for later.
+model ProjectDocument {
+  id           String   @id @default(cuid())
+  projectId    String
+  uploadedById String
+  category     String   @default("General")
+  description  String?
+  storagePath  String
+  filename     String
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime @default(now())
+
+  project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uploadedBy User    @relation(fields: [uploadedById], references: [id])
+
+  @@index([projectId, createdAt])
 }

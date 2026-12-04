@@ -3,8 +3,9 @@ import { TaskStatus } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
 import { notifyUsers } from '@/lib/notify';
-import { STATUS_LABELS } from '@/lib/statusFlow';
-import { getStaffToNotify } from '@/lib/clientChat';
+import { normalizeStages, sprintDoneStatuses, sprintStages, STATUS_LABELS } from '@/lib/statusFlow';
+import { getStaffToNotify } from '@/lib/projectLeads';
+import { syncConcernAfterStatus } from '@/lib/concernSync';
 
 const VALID_STATUSES = new Set<string>(Object.values(TaskStatus));
 
@@ -37,6 +38,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(404).json({ error: 'Task not found' });
   }
 
+  if (toStatus !== task.status && !normalizeStages(task.project.stages).includes(toStatus as TaskStatus)) {
+    return res.status(400).json({ error: `"${STATUS_LABELS[toStatus as TaskStatus]}" is not a stage of this project` });
+  }
+
+  if (task.sprint && toStatus !== task.status && !sprintStages(task.sprint.stages, task.project.stages).includes(toStatus as TaskStatus)) {
+    return res.status(400).json({ error: `"${STATUS_LABELS[toStatus as TaskStatus]}" is not a stage of sprint "${task.sprint.name}"` });
+  }
+
   const [updated] = await prisma.$transaction([
     prisma.task.update({ where: { id }, data: { status: toStatus as TaskStatus } }),
     prisma.taskStatusEvent.create({
@@ -52,11 +61,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const message = `${user.name} moved "${task.name}" to ${STATUS_LABELS[toStatus as TaskStatus]}`;
 
-  // The creator of a client-raised concern is a CLIENT account, which can't open a staff
-  // ticket route — send them to the Business Portal instead, where their concerns list its status.
-  if (task.createdBy.role === 'CLIENT') {
-    await notifyUsers([task.createdById], user.id, 'STATUS_CHANGE', message, '/business');
-  } else {
+  // A ticket forwarded from a client concern reports back to business development, who tell the client.
+  // Anything else notifies the person who created it.
+  const fromConcern = await syncConcernAfterStatus(task.id, toStatus as TaskStatus, user.id, user.name);
+  if (!fromConcern) {
     await notifyUsers([task.createdById], user.id, 'STATUS_CHANGE', message, `/projects/${task.project.slug}/tasks/${task.id}`);
   }
   await notifyUsers(
@@ -69,12 +77,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   // Sprint deadlines get no day-of scheduler in this app — the one push notification we
   // can fire reliably is "the sprint just finished," right when the last ticket lands.
-  if (task.sprintId && toStatus === 'COMPLETED') {
+  const doneStatuses = sprintDoneStatuses(task.sprint?.endStage);
+  if (task.sprintId && doneStatuses.includes(toStatus as TaskStatus)) {
     const sprintTasks = await prisma.task.findMany({
       where: { sprintId: task.sprintId, parentTaskId: null },
       select: { status: true },
     });
-    const allDone = sprintTasks.length > 0 && sprintTasks.every((t) => t.status === 'COMPLETED');
+    const allDone = sprintTasks.length > 0 && sprintTasks.every((t) => doneStatuses.includes(t.status));
     if (allDone) {
       const leads = await getStaffToNotify(task.project.id);
       await notifyUsers(

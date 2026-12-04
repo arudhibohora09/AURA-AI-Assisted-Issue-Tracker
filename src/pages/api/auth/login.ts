@@ -31,7 +31,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(401).json({ error: 'Invalid username or password' });
   }
 
-  if (user.role === 'CLIENT') {
+  if (user.role === 'CLIENT' || user.role === 'SALES' || user.role === 'BUSINESS_MANAGER') {
     return res.status(403).json({ error: 'Business accounts sign in at /business/login, not here.' });
   }
 

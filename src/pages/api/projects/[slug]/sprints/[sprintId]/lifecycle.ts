@@ -2,6 +2,8 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser, isStaff } from '@/lib/auth';
 import { canManageSprints } from '@/lib/sprints';
+import { sprintDoneStatuses } from '@/lib/statusFlow';
+import { dayKey, formatDay, todayKey } from '@/lib/dateRules';
 
 /** POST { action: 'start' } or { action: 'complete', moveTo: 'backlog' | <sprintId> }. */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -35,6 +37,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (sprint.status !== 'PLANNED') {
       return res.status(400).json({ error: 'Only a planned sprint can be started' });
     }
+    if (dayKey(sprint.startDate) > todayKey()) {
+      return res.status(400).json({ error: `This sprint is planned to start on ${formatDay(sprint.startDate)}. Edit its start date first if it should begin earlier.` });
+    }
     const active = await prisma.sprint.findFirst({ where: { projectId: project.id, status: 'ACTIVE' } });
     if (active) {
       return res.status(400).json({ error: `"${active.name}" is already active — complete it before starting another sprint` });
@@ -59,7 +64,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     const [moved] = await prisma.$transaction([
       prisma.task.updateMany({
-        where: { sprintId: sprint.id, status: { not: 'COMPLETED' } },
+        where: { sprintId: sprint.id, status: { notIn: sprintDoneStatuses(sprint.endStage) } },
         data: { sprintId: targetSprintId },
       }),
       prisma.sprint.update({ where: { id: sprint.id }, data: { status: 'COMPLETED', completedAt: new Date() } }),

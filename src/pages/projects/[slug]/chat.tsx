@@ -62,7 +62,10 @@ export default function ProjectChat({ currentUser, project, members, initialMess
       </Link>
       <h1 style={{ color: COLORS.ink, marginTop: 4 }}>{project.name} Chat</h1>
       <p style={{ color: '#888', fontSize: 13, marginTop: -8 }}>
-        Mention teammates with @Name, attach images/files, or record a voice note.
+        Mention teammates with @Name, attach photos, videos or files, paste links, or record a voice note.{' '}
+        <Link href={`/projects/${project.slug}/files`} style={{ color: COLORS.primaryDark }}>
+          All shared files
+        </Link>
       </p>
 
       <div style={{ marginTop: 12, border: `1px solid ${COLORS.border}`, borderRadius: 8, background: '#fff', display: 'flex', flexDirection: 'column', height: '65vh' }}>

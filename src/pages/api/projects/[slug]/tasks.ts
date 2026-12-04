@@ -4,6 +4,9 @@ import { prisma } from '@/lib/prisma';
 import { getCurrentUser, isStaff } from '@/lib/auth';
 import { notifyUsers } from '@/lib/notify';
 import { sanitizeRichText } from '@/lib/richText';
+import { normalizeStages, STATUS_LABELS } from '@/lib/statusFlow';
+import { canManageDevelopment } from '@/lib/devAccess';
+import { validateTicketDeadline } from '@/lib/dateRules';
 
 const VALID_PRIORITIES = new Set<string>(Object.values(TaskPriority));
 const VALID_TYPES = new Set<string>(Object.values(TaskType));
@@ -49,25 +52,43 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     parentTaskId,
     sprintId,
     storyPoints,
+    architecturalChange,
   } = req.body ?? {};
 
   if (typeof name !== 'string' || !name.trim()) {
-    return res.status(400).json({ error: 'name is required' });
+    return res.status(400).json({ error: 'Enter a ticket title' });
   }
+  if (architecturalChange !== undefined && typeof architecturalChange !== 'boolean') {
+    return res.status(400).json({ error: 'architecturalChange must be true or false' });
+  }
+  // Marking a ticket as an architectural change raises the major version, so only a lead, project manager or admin may.
+  if (architecturalChange === true && !(await canManageDevelopment(user, project.id))) {
+    return res.status(403).json({ error: 'Only the project lead, a project manager or an admin can mark a ticket as an architectural change' });
+  }
+  let deadlineDate: Date | null = null;
+  if (typeof deadline === 'string' && deadline) {
+    deadlineDate = new Date(deadline);
+    if (Number.isNaN(deadlineDate.getTime())) return res.status(400).json({ error: 'Invalid deadline' });
+  }
+  let parentDeadline: Date | null = null;
   let validatedParentTaskId: string | null = null;
   if (typeof parentTaskId === 'string' && parentTaskId.trim()) {
     const parent = await prisma.task.findFirst({ where: { id: parentTaskId, projectId: project.id } });
     if (!parent) {
       return res.status(400).json({ error: 'Parent ticket not found in this project' });
     }
+    if (await prisma.clientConcern.findUnique({ where: { taskId: parent.id }, select: { id: true } })) {
+      return res.status(400).json({ error: 'Client issues do not take sub tasks. Use comments and the time log.' });
+    }
     validatedParentTaskId = parent.id;
+    parentDeadline = parent.deadline;
   }
   if (typeof description !== 'string' || !description.trim()) {
-    return res.status(400).json({ error: 'description is required' });
+    return res.status(400).json({ error: 'Enter a description for the ticket' });
   }
   const sanitizedDescription = sanitizeRichText(description);
   if (!sanitizedDescription.replace(/<[^>]+>/g, '').trim()) {
-    return res.status(400).json({ error: 'description is required' });
+    return res.status(400).json({ error: 'Enter a description for the ticket' });
   }
   if (priority !== undefined && !VALID_PRIORITIES.has(priority)) {
     return res.status(400).json({ error: 'Invalid priority' });
@@ -88,14 +109,24 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(400).json({ error: 'storyPoints must be a whole number between 0 and 1000' });
   }
   let validatedSprintId: string | null = null;
+  let sprintEnd: Date | null = null;
   if (typeof sprintId === 'string' && sprintId.trim()) {
     const sprint = await prisma.sprint.findFirst({ where: { id: sprintId, projectId: project.id } });
     if (!sprint) {
       return res.status(400).json({ error: 'Sprint not found in this project' });
     }
     validatedSprintId = sprint.id;
+    sprintEnd = sprint.endDate;
   }
-  const initialStatus = (status as TaskStatus) ?? 'BACKLOG';
+  if (deadlineDate) {
+    const deadlineError = validateTicketDeadline({ deadline: deadlineDate, project, sprintEnd, parentDeadline, checkPast: true });
+    if (deadlineError) return res.status(400).json({ error: deadlineError });
+  }
+  const projectStages = normalizeStages(project.stages);
+  if (status !== undefined && !projectStages.includes(status as TaskStatus)) {
+    return res.status(400).json({ error: `"${STATUS_LABELS[status as TaskStatus]}" is not a stage of this project` });
+  }
+  const initialStatus = (status as TaskStatus) ?? projectStages[0];
   const assigneeIdList: string[] = Array.isArray(assigneeIds)
     ? assigneeIds.filter((id): id is string => typeof id === 'string')
     : [];
@@ -113,8 +144,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       riskLevel: (riskLevel as RiskLevel) ?? undefined,
       deployTarget: (deployTarget as DeployTarget) ?? undefined,
       storyPoints: storyPoints ?? null,
+      architecturalChange: architecturalChange === true,
       status: initialStatus,
-      deadline: typeof deadline === 'string' && deadline ? new Date(deadline) : null,
+      deadline: deadlineDate,
       createdById: user.id,
       assignees: {
         create: assigneeIdList.map((userId) => ({ userId })),

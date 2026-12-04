@@ -8,6 +8,7 @@ import { requireUser } from '@/lib/auth';
 import { STATUS_LABELS } from '@/lib/statusFlow';
 import { COLORS } from '@/lib/theme';
 import { TYPE_COLORS, TYPE_LABELS, type WorkItemType } from '@/lib/taskTypes';
+import { PriorityFlag, priorityEdge } from '@/components/PriorityFlag';
 import AppShell from '@/components/AppShell';
 import { useRowNav } from '@/hooks/useRowNav';
 import StatusDot from '@/components/StatusDot';
@@ -42,7 +43,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   if (!project) return { notFound: true };
 
   const bugs = await prisma.task.findMany({
-    where: { projectId: project.id, parentTaskId: null, taskType: { in: ['BUG_FIXES', 'CLIENT_CONCERN', 'ISSUE'] } },
+    where: { projectId: project.id, parentTaskId: null, taskType: { in: ['BUG_FIXES', 'CLIENT_CONCERN', 'ISSUE'] }, clientConcern: { is: null } },
     orderBy: { createdAt: 'desc' },
     include: { assignees: { include: { user: true } } },
   });
@@ -109,7 +110,8 @@ export default function ProjectBugs({ currentUser, project, bugs }: Props) {
 function BugRowItem({ b, slug }: { b: BugRow; slug: string }) {
   const nav = useRowNav(`/projects/${slug}/tasks/${b.id}`);
   return (
-    <div {...nav} style={rowStyle} title={`Open bug #${b.number}`}>
+    <div {...nav} style={{ ...rowStyle, ...priorityEdge(b.priority) }} title={`Open bug #${b.number}`}>
+      <PriorityFlag priority={b.priority} />
       <Link href={`/projects/${slug}/tasks/${b.id}`} style={{ flex: 1, minWidth: 0, color: COLORS.ink, fontWeight: 600, fontSize: 14, textDecoration: 'none' }}>
         <span style={{ ...tagStyle, background: TYPE_COLORS[b.taskType] }}>{TYPE_LABELS[b.taskType]}</span>{' '}
         <span style={{ color: '#aaa', fontWeight: 400 }}>#{b.number}</span> {b.name}

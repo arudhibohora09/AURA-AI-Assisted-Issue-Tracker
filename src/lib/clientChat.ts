@@ -2,30 +2,7 @@ import type { AttachmentKind } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { extractMentionedUserIds } from '@/lib/mentions';
 import { notifyUsers } from '@/lib/notify';
-
-/** Who to notify on the staff side of a client's 1:1 thread: the project's Leads, else any Admin/PM. */
-export async function getStaffToNotify(projectId: string): Promise<string[]> {
-  const leads = await prisma.projectMember.findMany({
-    where: { projectId, role: 'LEAD' },
-    select: { userId: true },
-  });
-  if (leads.length > 0) return leads.map((l) => l.userId);
-
-  const fallback = await prisma.user.findMany({
-    where: { isActive: true, role: { in: ['ADMIN', 'PROJECT_MANAGER'] } },
-    select: { id: true },
-  });
-  return fallback.map((u) => u.id);
-}
-
-/** Client threads are lead-only to reply on — everyone else on staff can read, not send. */
-export async function canReplyToClient(userId: string, userRole: string, projectId: string): Promise<boolean> {
-  if (userRole === 'ADMIN') return true;
-  const membership = await prisma.projectMember.findUnique({
-    where: { projectId_userId: { projectId, userId } },
-  });
-  return membership?.role === 'LEAD';
-}
+import { bdRecipients, deskLink } from '@/lib/clientDesk';
 
 export type ClientAttachment = {
   id: string;
@@ -85,12 +62,11 @@ export function serializeClientMessage(m: MessageWithSender): ClientChatMessage 
   };
 }
 
-/** Who the client is allowed to @mention in their own thread: the project's Lead(s) (or the ADMIN/PM fallback). */
-export async function getClientMentionCandidates(projectId: string): Promise<{ id: string; name: string }[]> {
-  const staffIds = await getStaffToNotify(projectId);
-  if (staffIds.length === 0) return [];
-  const staff = await prisma.user.findMany({ where: { id: { in: staffIds } }, select: { id: true, name: true } });
-  return staff;
+/** Who the client may @mention in their thread: the business development people who look after them. */
+export async function getClientMentionCandidates(projectId: string, clientUserId: string): Promise<{ id: string; name: string }[]> {
+  const ids = await bdRecipients(projectId, clientUserId);
+  if (ids.length === 0) return [];
+  return prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
 }
 
 /** Creates a ClientMessage (text and/or one attachment), notifying the other side of the thread. */
@@ -107,7 +83,7 @@ export async function createClientMessage(params: {
 }): Promise<ClientChatMessage> {
   let mentionedUserIds: string[] = [];
   if (params.fromClient && params.body) {
-    const candidates = await getClientMentionCandidates(params.projectId);
+    const candidates = await getClientMentionCandidates(params.projectId, params.clientUserId);
     mentionedUserIds = extractMentionedUserIds(params.body, candidates);
   }
 
@@ -124,13 +100,13 @@ export async function createClientMessage(params: {
   });
 
   if (params.fromClient) {
-    const staffToNotify = mentionedUserIds.length > 0 ? mentionedUserIds : await getStaffToNotify(params.projectId);
+    const staffToNotify = mentionedUserIds.length > 0 ? mentionedUserIds : await bdRecipients(params.projectId, params.clientUserId);
     await notifyUsers(
       staffToNotify,
       params.senderId,
       'MENTION',
       `${params.senderName} sent you a message on ${params.projectName}`,
-      `/projects/${params.projectSlug}/clients/${params.clientUserId}`
+      await deskLink(params.clientUserId)
     );
   } else {
     await notifyUsers(

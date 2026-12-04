@@ -9,8 +9,9 @@ import { requireUser } from '@/lib/auth';
 import { canManageSprints } from '@/lib/sprints';
 import { getSprintDeadlineStatus } from '@/lib/sprintStatus';
 import { daysUntil, getSprintMilestones } from '@/lib/sprintMilestones';
-import { STATUS_LABELS } from '@/lib/statusFlow';
+import { normalizeStages, sprintDoneStatuses, sprintStages, STATUS_LABELS } from '@/lib/statusFlow';
 import { COLORS } from '@/lib/theme';
+import { PriorityFlag, priorityEdge } from '@/components/PriorityFlag';
 import AppShell from '@/components/AppShell';
 import SprintItems, { type SprintItem } from '@/components/SprintItems';
 import { TYPE_COLORS, TYPE_LABELS, type WorkItemType } from '@/lib/taskTypes';
@@ -24,6 +25,7 @@ type ProjectTask = {
   number: number;
   name: string;
   taskType: WorkItemType;
+  priority: string;
   storyPoints: number | null;
   status: TaskStatus;
   sprintId: string | null;
@@ -32,11 +34,13 @@ type ProjectTask = {
 
 type Props = {
   currentUser: { name: string; role: string };
-  project: { slug: string; name: string };
+  project: { slug: string; name: string; stages: TaskStatus[] };
   sprint: {
     id: string;
     name: string;
     goal: string | null;
+    stages: TaskStatus[];
+    endStage: TaskStatus;
     status: 'PLANNED' | 'ACTIVE' | 'COMPLETED';
     devSubmissionDate: string | null;
     qaHandoverDate: string | null;
@@ -77,9 +81,9 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       },
     }),
     prisma.task.findMany({
-      where: { projectId: project.id, parentTaskId: null },
+      where: { projectId: project.id, parentTaskId: null, clientConcern: { is: null } },
       orderBy: { number: 'desc' },
-      select: { id: true, number: true, name: true, taskType: true, storyPoints: true, status: true, sprintId: true, sprint: { select: { name: true } } },
+      select: { id: true, number: true, name: true, taskType: true, priority: true, storyPoints: true, status: true, sprintId: true, sprint: { select: { name: true } } },
       take: 500,
     }),
     canManageSprints(session.user.id, session.user.role, project.id),
@@ -93,12 +97,14 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   return {
     props: {
       currentUser: { name: session.user.name, role: session.user.role },
-      project: { slug: project.slug, name: project.name },
+      project: { slug: project.slug, name: project.name, stages: normalizeStages(project.stages) },
       sprint: {
         id: sprint.id,
         name: sprint.name,
         goal: sprint.goal,
         status: sprint.status,
+        stages: sprintStages(sprint.stages, project.stages),
+        endStage: sprint.endStage,
         devSubmissionDate: sprint.devSubmissionDate ? sprint.devSubmissionDate.toISOString() : null,
         qaHandoverDate: sprint.qaHandoverDate ? sprint.qaHandoverDate.toISOString() : null,
         startDate: sprint.startDate.toISOString(),
@@ -166,7 +172,8 @@ export default function SprintDetail({ currentUser, project, sprint, tasks: init
   const { status, daysRemaining } = getSprintDeadlineStatus(new Date(sprint.startDate), new Date(sprint.endDate));
   const badge = DEADLINE_STYLES[status];
   const total = tasks.length;
-  const completed = tasks.filter((t) => t.status === 'COMPLETED').length;
+  const doneStatuses = sprintDoneStatuses(sprint.endStage);
+  const completed = tasks.filter((t) => doneStatuses.includes(t.status)).length;
   const reverted = tasks.filter((t) => t.status === 'REVERTED').length;
   const inProgress = total - completed - reverted;
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
@@ -266,7 +273,7 @@ export default function SprintDetail({ currentUser, project, sprint, tasks: init
           number: t.number,
           name: t.name,
           status: (results.find((r) => r.id === t.id)?.status ?? 'BACKLOG') as TaskStatus,
-          priority: 'NORMAL',
+          priority: t.priority,
           taskType: t.taskType,
           storyPoints: t.storyPoints,
           assignees: [],
@@ -450,12 +457,14 @@ export default function SprintDetail({ currentUser, project, sprint, tasks: init
             }).map((m) => {
               const left = daysUntil(m.date);
               const audience = m.key === 'DEV_SUBMISSION' ? 'DEVELOPERS' : m.key === 'QA_HANDOVER' ? 'QA' : 'EVERYONE';
-              const tone = isCompleted ? '#6c68a0' : left < 0 ? COLORS.danger : left <= 2 ? '#B45309' : COLORS.primary;
+              // "Done" only when the date has passed or everything in the sprint was finished.
+              const milestoneDone = isCompleted && (left < 0 || (total > 0 && completed === total));
+              const tone = milestoneDone ? '#6c68a0' : left < 0 ? COLORS.danger : left <= 2 ? '#B45309' : COLORS.primary;
               return (
                 <div key={m.key} style={milestoneCardStyle}>
                   <div style={{ ...milestoneRingStyle, borderColor: tone }}>
-                    <b style={{ fontSize: 16, lineHeight: 1 }}>{isCompleted ? '✓' : Math.abs(left)}</b>
-                    <span style={{ fontSize: 8 }}>{isCompleted ? 'done' : left < 0 ? 'late' : 'days'}</span>
+                    <b style={{ fontSize: 16, lineHeight: 1 }}>{milestoneDone ? '✓' : Math.abs(left)}</b>
+                    <span style={{ fontSize: 8 }}>{milestoneDone ? 'done' : left < 0 ? 'late' : 'days'}</span>
                   </div>
                   <div>
                     <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: COLORS.primary }}>{audience}</div>
@@ -513,6 +522,7 @@ export default function SprintDetail({ currentUser, project, sprint, tasks: init
 
       <SprintItems
         projectSlug={project.slug}
+        stages={sprint.stages}
         items={tasks}
         readOnly={isCompleted}
         importing={importing}
@@ -579,7 +589,8 @@ export default function SprintDetail({ currentUser, project, sprint, tasks: init
               const locked = inThisSprint || done;
               const note = inThisSprint ? 'In this sprint' : done ? 'Completed' : t.sprintName ? `In ${t.sprintName}` : null;
               return (
-                <label key={t.id} style={{ ...taskRowStyle, cursor: locked ? 'default' : 'pointer', opacity: locked ? 0.55 : 1, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                <label key={t.id} style={{ ...taskRowStyle, ...priorityEdge(t.priority), cursor: locked ? 'default' : 'pointer', opacity: locked ? 0.55 : 1, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                  <PriorityFlag priority={t.priority} />
                   <input
                     type="checkbox"
                     disabled={locked}

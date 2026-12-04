@@ -45,13 +45,14 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   };
 };
 
-const ROLE_OPTIONS: UserRole[] = ['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'QA', 'SALES'];
+const ROLE_OPTIONS: UserRole[] = ['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'QA', 'SALES', 'BUSINESS_MANAGER'];
 const ROLE_LABELS: Record<UserRole, string> = {
   ADMIN: 'Admin',
   PROJECT_MANAGER: 'Project Manager',
   DEVELOPER: 'Developer',
   QA: 'QA',
-  SALES: 'Sales / BD',
+  SALES: 'BD',
+  BUSINESS_MANAGER: 'Business Manager',
   CLIENT: 'Client', // not selectable here — client accounts are created via the Business Directory
 };
 

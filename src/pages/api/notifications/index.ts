@@ -20,6 +20,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     console.error('Failed to generate sprint reminders', err);
   }
 
+  // Drop notifications that point at a client record that has since been deleted (they would open a 404).
+  const clientLink = /^\/business\/team\/clients\/([^/?#]+)$/;
+  const linked = await prisma.notification.findMany({ where: { userId: user.id, link: { startsWith: '/business/team/clients/' } }, select: { id: true, link: true } });
+  const ids = [...new Set(linked.map((n) => clientLink.exec(n.link)?.[1]).filter((x): x is string => !!x))];
+  if (ids.length > 0) {
+    const alive = new Set((await prisma.clientProfile.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((p) => p.id));
+    const dead = linked.filter((n) => { const id = clientLink.exec(n.link)?.[1]; return id && !alive.has(id); }).map((n) => n.id);
+    if (dead.length > 0) await prisma.notification.deleteMany({ where: { id: { in: dead } } });
+  }
+
   const [notifications, unreadCount] = await Promise.all([
     prisma.notification.findMany({
       where: { userId: user.id },

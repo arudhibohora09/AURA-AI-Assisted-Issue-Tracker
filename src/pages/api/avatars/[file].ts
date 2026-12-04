@@ -14,7 +14,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (isMe) {
     // The signed-in user's own photo; their stored URL decides the file.
     file = avatarFileFromUrl(user.avatarUrl) ?? '';
-    if (!file) return res.status(404).json({ error: 'No photo' });
+    if (!file) {
+      // No photo yet: serve the initial as an image so the header avatar never 404s.
+      const initial = (user.name.trim()[0] ?? '?').toUpperCase().replace(/[<>&"']/g, '?');
+      res.setHeader('Content-Type', 'image/svg+xml');
+      res.setHeader('Cache-Control', 'private, no-cache');
+      return res.status(200).send(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#5B3FD9"/><text x="32" y="43" font-family="system-ui,sans-serif" font-size="30" font-weight="700" fill="#fff" text-anchor="middle">${initial}</text></svg>`
+      );
+    }
   }
   if (!AVATAR_FILE_PATTERN.test(file)) return res.status(400).json({ error: 'Invalid file' });
 

@@ -12,7 +12,7 @@ type NotificationRow = {
   createdAt: string;
 };
 
-const POLL_MS = 10000;
+const POLL_MS = 45000;
 
 function timeAgo(iso: string) {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
@@ -48,7 +48,15 @@ export default function NotificationBell() {
     const interval = setInterval(() => {
       if (!document.hidden) refresh();
     }, POLL_MS);
-    return () => clearInterval(interval);
+    // Catch up as soon as the person comes back to the tab instead of polling hard in the background.
+    const onVisible = () => {
+      if (!document.hidden) refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   useEffect(() => {
@@ -73,7 +81,7 @@ export default function NotificationBell() {
 
   return (
     <div ref={containerRef} style={{ position: 'relative' }}>
-      <button style={bellButtonStyle} onClick={() => setOpen((o) => !o)} aria-label="Notifications" title="Open notifications">
+      <button style={bellButtonStyle} onClick={() => { if (!open) refresh(); setOpen((o) => !o); }} aria-label="Notifications" title="Open notifications">
         🔔
         {unreadCount > 0 && <span style={badgeStyle}>{unreadCount > 9 ? '9+' : unreadCount}</span>}
       </button>

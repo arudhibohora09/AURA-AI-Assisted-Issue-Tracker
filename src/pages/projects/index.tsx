@@ -118,7 +118,7 @@ export default function Projects({ currentUser, projects, searchQuery, clientCou
         <div>
           <h1 style={{ color: COLORS.ink, margin: 0, fontSize: 36 }}>Projects</h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: '#4a4768' }}>
-            {projects.length} projects · {totalTickets} tickets · {clientCount} clients
+            {projects.length} {projects.length === 1 ? 'project' : 'projects'} · {totalTickets} {totalTickets === 1 ? 'ticket' : 'tickets'} · {clientCount} {clientCount === 1 ? 'client' : 'clients'}
           </p>
         </div>
         <Link href="/projects/new" style={addButtonStyle} title="Create a new project">
@@ -146,8 +146,38 @@ export default function Projects({ currentUser, projects, searchQuery, clientCou
         {shown.map((p, i) => {
           const pct = p.taskCount ? Math.round((p.doneCount / p.taskCount) * 100) : 0;
           const badge = BADGES[i % BADGES.length];
+          if (view === 'list') {
+            return (
+              <div key={p.id} style={{ position: 'relative', display: 'flex' }}>
+                <Link href={`/projects/${p.slug}`} style={{ ...listRowStyle, paddingRight: currentUser.role === 'ADMIN' ? 104 : 18 }} title={`View ${p.name}`}>
+                  <div style={{ ...badgeStyle, background: badge.bg, color: badge.fg, flexShrink: 0 }}>{initials(p.name)}</div>
+                  <div style={{ flex: '2 1 200px', minWidth: 0 }}>
+                    <div style={{ fontFamily: 'var(--font-heading)', fontWeight: 700, fontSize: 16, color: COLORS.ink }}>{p.name}</div>
+                    <div style={{ color: '#4a4768', fontSize: 13, marginTop: 2 }}>{p.clientName}</div>
+                  </div>
+                  <span style={{ ...sprintChip(p.sprint?.status ?? null), flex: '0 0 auto' }}>
+                    {p.sprint ? `${p.sprint.name} · ${p.sprint.status === 'ACTIVE' ? 'active' : 'planned'}` : p.taskCount === 0 ? 'No sprints yet' : 'Between sprints'}
+                  </span>
+                  <div style={{ flex: '1 1 140px', minWidth: 120 }} aria-label={`${pct}% done`}>
+                    <div style={{ height: 6, borderRadius: 3, background: COLORS.border, overflow: 'hidden' }}>
+                      <div style={{ width: `${pct}%`, height: '100%', background: COLORS.mint }} />
+                    </div>
+                    <div style={{ fontSize: 11, color: '#4a4768', marginTop: 4 }}>{pct}% done</div>
+                  </div>
+                  <span style={{ fontSize: 13, flex: '0 0 170px', whiteSpace: 'nowrap' }}>
+                    <b>{p.taskCount}</b> ticket{p.taskCount === 1 ? '' : 's'} · {p.taskCount ? `${p.doneCount} done` : 'none yet'}
+                  </span>
+                  <span style={arrowStyle}>→</span>
+                </Link>
+                {currentUser.role === 'ADMIN' && (
+                  <Link href={`/projects/${p.slug}/edit`} style={{ ...editIconStyle, right: 64, top: '50%', transform: 'translateY(-50%)' }} title={`Edit ${p.name}`} aria-label={`Edit ${p.name}`}>✎</Link>
+                )}
+              </div>
+            );
+          }
           return (
-            <Link key={p.id} href={`/projects/${p.slug}`} style={cardStyle} title={`View ${p.name}`}>
+            <div key={p.id} style={{ position: 'relative', display: 'flex' }}>
+            <Link href={`/projects/${p.slug}`} style={{ ...cardStyle, flex: 1 }} title={`View ${p.name}`}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <div style={{ ...badgeStyle, background: badge.bg, color: badge.fg }}>{initials(p.name)}</div>
                 <Ring pct={pct} />
@@ -166,6 +196,15 @@ export default function Projects({ currentUser, projects, searchQuery, clientCou
                 <span style={arrowStyle}>→</span>
               </div>
             </Link>
+            {currentUser.role === 'ADMIN' && (
+              <Link href={`/projects/${p.slug}/edit`} style={editIconStyle} title={`Edit ${p.name}`} aria-label={`Edit ${p.name}`}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
+              </Link>
+            )}
+            </div>
           );
         })}
         {shown.length === 0 && (
@@ -175,6 +214,20 @@ export default function Projects({ currentUser, projects, searchQuery, clientCou
     </AppShell>
   );
 }
+
+const listRowStyle: CSSProperties = {
+  flex: 1,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 16,
+  flexWrap: 'wrap',
+  padding: '14px 18px',
+  background: '#fff',
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 14,
+  textDecoration: 'none',
+  color: 'inherit',
+};
 
 function pill(on: boolean): CSSProperties {
   return {
@@ -257,6 +310,20 @@ const cardFootStyle: CSSProperties = {
   marginTop: 16,
   paddingTop: 14,
   borderTop: `1px solid ${COLORS.border}`,
+};
+
+const editIconStyle: CSSProperties = {
+  position: 'absolute',
+  top: 22,
+  right: 74,
+  width: 24,
+  height: 24,
+  borderRadius: 8,
+  display: 'grid',
+  placeItems: 'center',
+  color: '#6c68a0',
+  background: '#f4f3fb',
+  textDecoration: 'none',
 };
 
 const arrowStyle: CSSProperties = {

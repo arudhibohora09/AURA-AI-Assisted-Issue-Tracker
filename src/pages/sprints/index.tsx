@@ -11,7 +11,12 @@ import { summarizeTasks, type SprintProgress } from '@/lib/sprints';
 import { getSprintDeadlineStatus } from '@/lib/sprintStatus';
 import AppShell from '@/components/AppShell';
 import DateInput from '@/components/DateInput';
-import { useFormatDate } from '@/hooks/useCalendarMode';
+import { useFormatDate, useFormatLongDate } from '@/hooks/useCalendarMode';
+import { toIsoDay } from '@/lib/calendar';
+import { normalizeStages } from '@/lib/statusFlow';
+import type { TaskStatus } from '@prisma/client';
+import SprintStagePicker, { defaultEndStage } from '@/components/SprintStagePicker';
+import SprintGithubLink from '@/components/SprintGithubLink';
 
 type Status = 'PLANNED' | 'ACTIVE' | 'COMPLETED';
 
@@ -30,15 +35,15 @@ type SprintCard = {
 type Props = {
   currentUser: { name: string; role: string };
   sprints: SprintCard[];
-  projects: { id: string; name: string; slug: string }[];
-  todayLabel: string;
+  projects: { id: string; name: string; slug: string; stages: TaskStatus[]; keyPrefix: string | null; githubRepo: string | null; canManage: boolean }[];
+  todayDate: string;
 };
 
 export const getServerSideProps: GetServerSideProps<Props> = async (context) => {
   const session = await requireUser(context);
   if ('redirect' in session) return session;
 
-  const [sprints, projects] = await Promise.all([
+  const [sprints, projects, leads] = await Promise.all([
     prisma.sprint.findMany({
       orderBy: { startDate: 'desc' },
       include: {
@@ -46,14 +51,26 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         tasks: { where: { parentTaskId: null }, select: { status: true, storyPoints: true } },
       },
     }),
-    prisma.project.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, slug: true } }),
+    prisma.project.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, slug: true, stages: true, keyPrefix: true, githubRepo: true } }),
+    prisma.projectMember.findMany({ where: { userId: session.user.id, role: 'LEAD' }, select: { projectId: true } }),
   ]);
+  // Same rule as canManageDevelopment: admins, project managers and the project's lead.
+  const leadOf = new Set(leads.map((l) => l.projectId));
+  const managesAll = session.user.role === 'ADMIN' || session.user.role === 'PROJECT_MANAGER';
 
   return {
     props: {
       currentUser: { name: session.user.name, role: session.user.role },
-      projects,
-      todayLabel: new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+      projects: projects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        slug: p.slug,
+        stages: normalizeStages(p.stages),
+        keyPrefix: p.keyPrefix,
+        githubRepo: p.githubRepo,
+        canManage: managesAll || leadOf.has(p.id),
+      })),
+      todayDate: toIsoDay(new Date()),
       sprints: sprints.map((s) => ({
         id: s.id,
         name: s.name,
@@ -63,7 +80,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         projectId: s.project.id,
         projectName: s.project.name,
         projectSlug: s.project.slug,
-        progress: summarizeTasks(s.tasks),
+        progress: summarizeTasks(s.tasks, s.endStage),
       })),
     },
   };
@@ -107,8 +124,9 @@ function Bar({ label, done, total, color }: { label: string; done: number; total
   );
 }
 
-export default function SprintsPage({ currentUser, sprints, projects, todayLabel }: Props) {
+export default function SprintsPage({ currentUser, sprints, projects, todayDate }: Props) {
   const fmt = useFormatDate();
+  const fmtLong = useFormatLongDate();
   const router = useRouter();
   const [filter, setFilter] = useState<Filter>('ALL');
   const [projectId, setProjectId] = useState('');
@@ -121,11 +139,20 @@ export default function SprintsPage({ currentUser, sprints, projects, todayLabel
   const [devDate, setDevDate] = useState('');
   const [qaDate, setQaDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [stages, setStages] = useState<TaskStatus[]>([]);
+  const [endStage, setEndStage] = useState<TaskStatus | ''>('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  function chooseProject(id: string) {
+    setNewProjectId(id);
+    const all = projects.find((p) => p.id === id)?.stages ?? [];
+    setStages(all);
+    setEndStage(defaultEndStage(all));
+  }
+
   function openForm() {
-    setNewProjectId((id) => id || projectId || projects[0]?.id || '');
+    if (!newProjectId) chooseProject(projectId || projects[0]?.id || '');
     setShowForm((s) => !s);
   }
 
@@ -142,7 +169,7 @@ export default function SprintsPage({ currentUser, sprints, projects, todayLabel
       const res = await fetch(`/api/projects/${project.slug}/sprints`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), goal: goal.trim() || undefined, startDate, endDate, devSubmissionDate: devDate, qaHandoverDate: qaDate }),
+        body: JSON.stringify({ name: name.trim(), goal: goal.trim() || undefined, startDate, endDate, devSubmissionDate: devDate, qaHandoverDate: qaDate, stages, endStage }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -164,7 +191,9 @@ export default function SprintsPage({ currentUser, sprints, projects, todayLabel
   const planned = sprints.filter((s) => s.status === 'PLANNED');
   const completed = sprints.filter((s) => s.status === 'COMPLETED');
   const endingSoon = [...active].map((s) => ({ s, d: getSprintDeadlineStatus(new Date(s.startDate), new Date(s.endDate), now) })).sort((a, b) => a.d.daysRemaining - b.d.daysRemaining)[0];
-  const nextPlanned = [...planned].sort((a, b) => a.startDate.localeCompare(b.startDate))[0];
+  // A planned sprint whose start date has passed is overdue to start, not "next".
+  const startOverdue = planned.filter((s) => getSprintDeadlineStatus(new Date(s.startDate), new Date(s.endDate), now).status !== 'not-started');
+  const nextPlanned = [...planned].filter((s) => !startOverdue.includes(s)).sort((a, b) => a.startDate.localeCompare(b.startDate))[0];
   const carried = completed.reduce((n, s) => n + (s.progress.total - s.progress.completed), 0);
 
   const groups: { key: Status; title: string; dot: string }[] = [
@@ -178,7 +207,7 @@ export default function SprintsPage({ currentUser, sprints, projects, todayLabel
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <h1 style={{ color: COLORS.ink, margin: 0, fontSize: 36 }}>Sprint Plan</h1>
-          <p style={{ margin: '4px 0 0', fontSize: 13, color: '#4a4768' }}>Every sprint across all projects · {todayLabel}</p>
+          <p style={{ margin: '4px 0 0', fontSize: 13, color: '#4a4768' }}>Every sprint across all projects · {fmtLong(todayDate)}</p>
         </div>
         <button type="button" onClick={openForm} style={{ ...newButtonStyle, border: 'none', cursor: 'pointer' }} title="Plan a new sprint for a project">
           {showForm ? 'Cancel' : '+ New sprint'}
@@ -198,7 +227,7 @@ export default function SprintsPage({ currentUser, sprints, projects, todayLabel
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                 <label style={{ ...labelStyle, flex: '1 1 220px' }}>
                   Project *
-                  <select style={inputStyle} value={newProjectId} onChange={(e) => setNewProjectId(e.target.value)} required>
+                  <select style={inputStyle} value={newProjectId} onChange={(e) => chooseProject(e.target.value)} required>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -233,6 +262,16 @@ export default function SprintsPage({ currentUser, sprints, projects, todayLabel
                   <DateInput style={inputStyle} value={endDate} onChange={setEndDate} required />
                 </label>
               </div>
+              <SprintStagePicker
+                available={projects.find((p) => p.id === newProjectId)?.stages ?? []}
+                stages={stages}
+                endStage={endStage}
+                onChange={(s, e) => {
+                  setStages(s);
+                  setEndStage(e);
+                }}
+              />
+              {projects.find((p) => p.id === newProjectId) && <SprintGithubLink project={projects.find((p) => p.id === newProjectId)!} />}
               <p style={{ fontSize: 12, color: '#6c68a0', margin: 0 }}>
                 The final release date stays fixed once the sprint starts. Everyone on the project is alerted 5 days and 3 days before each date.
               </p>
@@ -257,7 +296,7 @@ export default function SprintsPage({ currentUser, sprints, projects, todayLabel
         <div style={tileStyle}>
           <div style={tileLabel}>Planned</div>
           <div style={tileValue}>{planned.length}</div>
-          <div style={tileNote}>{nextPlanned ? `next one starts ${fmt(nextPlanned.startDate)}` : 'nothing scheduled'}</div>
+          <div style={tileNote}>{[nextPlanned ? `next one starts ${fmt(nextPlanned.startDate)}` : startOverdue.length === 0 ? 'nothing scheduled' : '', startOverdue.length > 0 ? `${startOverdue.length} past start date` : ''].filter(Boolean).join(' · ')}</div>
         </div>
         <div style={tileStyle}>
           <div style={tileLabel}>Completed</div>
@@ -310,14 +349,14 @@ export default function SprintsPage({ currentUser, sprints, projects, todayLabel
                       {g.key === 'COMPLETED' ? (
                         <Ring value={String(percent)} label="% done" color={COLORS.mint} track="#d9f5e8" />
                       ) : (
-                        <Ring value={String(Math.max(0, d.daysRemaining))} label={g.key === 'ACTIVE' ? (d.daysRemaining === 1 ? 'day left' : 'days left') : 'days to go'} color={g.key === 'ACTIVE' ? COLORS.primary : '#b8b0ff'} track={COLORS.border} />
+                        <Ring value={g.key === 'PLANNED' && d.status !== 'not-started' ? '!' : String(Math.max(0, d.daysRemaining))} label={g.key === 'PLANNED' && d.status !== 'not-started' ? 'not started' : g.key === 'ACTIVE' ? (d.daysRemaining === 1 ? 'day left' : 'days left') : 'days to go'} color={g.key === 'ACTIVE' ? COLORS.primary : '#b8b0ff'} track={COLORS.border} />
                       )}
                       <div style={{ flex: '1 1 220px', minWidth: 0 }}>
                         <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.06em', color: COLORS.mintText, textTransform: 'uppercase' }}>{s.projectName}</div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '2px 0' }}>
                           <b style={{ fontSize: 15, color: COLORS.ink }}>{s.name}</b>
                           <span style={badgeStyle(g.key, endsSoon)}>
-                            {g.key === 'ACTIVE' ? (endsSoon ? (d.daysRemaining <= 0 ? 'Ends today' : 'Ends tomorrow') : 'Active') : g.key === 'PLANNED' ? 'Planned' : left === 0 ? 'Completed · all done' : `Completed · ${left} carried over`}
+                            {g.key === 'ACTIVE' ? (endsSoon ? (d.daysRemaining <= 0 ? 'Ends today' : 'Ends tomorrow') : 'Active') : g.key === 'PLANNED' ? (d.status !== 'not-started' ? `Planned · start ${Math.max(1, Math.ceil((now.getTime() - new Date(s.startDate).getTime()) / 86400000))}d overdue` : 'Planned') : s.progress.total === 0 ? 'Completed · no items' : left === 0 ? 'Completed · all done' : `Completed · ${left} carried over`}
                           </span>
                         </div>
                         <div style={{ fontSize: 12, color: '#4a4768' }}>

@@ -8,37 +8,37 @@ import { requireUser } from '@/lib/auth';
 import { COLORS } from '@/lib/theme';
 import { getProjectAnalyticsData, type ProjectAnalyticsRow } from '@/lib/projectAnalytics';
 import { computeTaskStatusDates } from '@/lib/taskStatusDates';
+import { canSeeAllTimeLogs, getTimeLogReport } from '@/lib/timeLogReport';
+import { dayKey, formatMinutes, type TimeLogReport } from '@/lib/timeLogTypes';
 import { TYPE_LABELS, isBugType, type WorkItemType } from '@/lib/taskTypes';
 import AppShell from '@/components/AppShell';
 import DateInput from '@/components/DateInput';
 import { useFormatDate } from '@/hooks/useCalendarMode';
 
-type ReportRow = {
-  id: string;
-  name: string;
-  slug: string;
-  clientName: string;
-  createdAt: string;
-  taskCount: number;
-  completedCount: number;
-};
+type ProjectMeta = { clientName: string; createdAt: string };
 
 type QaRow = { id: string; name: string; verified: number; firstTimePct: number | null; reverted: number; avgDays: number | null };
 
 type Props = {
-  currentUser: { name: string; role: string };
+  currentUser: { id: string; name: string; role: string };
   from: string;
   to: string;
   projectId: string;
   projectOptions: { id: string; name: string }[];
-  rows: ReportRow[];
+  projectMeta: Record<string, ProjectMeta>;
+  timeLog: TimeLogReport;
+  seeAllTimeLogs: boolean;
+  timeLogRange: { from: string; to: string; isDefault: boolean };
   projectAnalytics: ProjectAnalyticsRow[];
   kpis: { tickets: number; completed: number; open: number; reverted: number; clientConcerns: number; avgResolutionDays: number | null };
   groups: { notStarted: number; inFlight: number; completed: number; reverted: number };
   byType: { type: string; avgDays: number }[];
   bugs: { logged: number; fixed: number; open: number; fromClient: number; byPriority: { label: string; fixed: number; open: number }[] };
   qa: QaRow[];
+  now: { year: number; month: number };
 };
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const NOT_STARTED = new Set(['BACKLOG', 'TASK_BREAKDOWN', 'TODO']);
 
@@ -55,13 +55,13 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   if (to) created.lte = new Date(`${to}T23:59:59`);
   const hasRange = Boolean(from || to);
 
-  const [projects, allProjects, tasks, { projectAnalytics }] = await Promise.all([
-    prisma.project.findMany({
-      where: { ...(projectId ? { id: projectId } : {}), ...(hasRange ? { createdAt: created } : {}) },
-      orderBy: { createdAt: 'desc' },
-      include: { tasks: { where: { parentTaskId: null }, select: { status: true } } },
-    }),
-    prisma.project.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+  // The time-log history defaults to the last 90 days when no dates are chosen.
+  const day = 86_400_000;
+  const logStart = from ? new Date(`${from}T00:00:00`) : new Date(new Date().setHours(0, 0, 0, 0) - 89 * day);
+  const logEnd = to ? new Date(new Date(`${to}T00:00:00`).getTime() + day) : new Date(new Date().setHours(0, 0, 0, 0) + day);
+
+  const [allProjects, tasks, { projectAnalytics }, timeLog] = await Promise.all([
+    prisma.project.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, clientName: true, createdAt: true } }),
     prisma.task.findMany({
       where: { parentTaskId: null, ...(projectId ? { projectId } : {}), ...(hasRange ? { createdAt: created } : {}) },
       select: {
@@ -75,6 +75,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       },
     }),
     getProjectAnalyticsData(),
+    getTimeLogReport(logStart, logEnd, projectId || null, canSeeAllTimeLogs(session.user.role) ? null : session.user.id),
   ]);
 
   const DAY = 86_400_000;
@@ -87,7 +88,6 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
     ['Low', { fixed: 0, open: 0 }],
   ]);
   const qaMap = new Map<string, { name: string; verified: Set<string>; revertedTasks: Set<string>; reverted: number; qaMs: number; qaN: number }>();
-  let clientConcerns = 0;
   let resolutionSum = 0;
   let resolutionN = 0;
 
@@ -107,7 +107,6 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       resolutionSum += days;
       resolutionN++;
     }
-    if (t.taskType === 'CLIENT_CONCERN') clientConcerns++;
 
     if (isBugType(t.taskType)) {
       bugs.logged++;
@@ -143,32 +142,33 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
     });
   }
 
-  // Passed first time = verified tickets that were never sent back.
+  // Concerns clients raised in the portal (the Client Concern ticket type is a different thing).
+  const clientConcerns = await prisma.clientConcern.count({
+    where: { ...(projectId ? { projectId } : {}), ...(hasRange ? { createdAt: created } : {}) },
+  });
+
+  // Passed first time = of the tickets this tester handled (verified or sent back), the share never sent back.
   const everRevertedIds = new Set(tasks.filter((t) => t.statusEvents.some((e) => e.toStatus === 'REVERTED')).map((t) => t.id));
   const qa: QaRow[] = [...qaMap.entries()]
     .map(([id, q]) => {
       const verified = q.verified.size;
       const clean = [...q.verified].filter((tid) => !everRevertedIds.has(tid)).length;
-      return { id, name: q.name, verified, firstTimePct: verified ? Math.round((clean / verified) * 100) : null, reverted: q.reverted, avgDays: q.qaN ? q.qaMs / q.qaN / DAY : null };
+      const handled = new Set([...q.verified, ...q.revertedTasks]).size;
+      return { id, name: q.name, verified, firstTimePct: handled ? Math.round((clean / handled) * 100) : null, reverted: q.reverted, avgDays: q.qaN ? q.qaMs / q.qaN / DAY : null };
     })
     .sort((a, b) => b.verified - a.verified);
 
   return {
     props: {
-      currentUser: { name: session.user.name, role: session.user.role },
+      currentUser: { id: session.user.id, name: session.user.name, role: session.user.role },
       from,
       to,
       projectId,
-      projectOptions: allProjects,
-      rows: projects.map((p) => ({
-        id: p.id,
-        name: p.name,
-        slug: p.slug,
-        clientName: p.clientName,
-        createdAt: p.createdAt.toISOString(),
-        taskCount: p.tasks.length,
-        completedCount: p.tasks.filter((t) => t.status === 'COMPLETED').length,
-      })),
+      projectOptions: allProjects.map((p) => ({ id: p.id, name: p.name })),
+      projectMeta: Object.fromEntries(allProjects.map((p) => [p.id, { clientName: p.clientName, createdAt: p.createdAt.toISOString() }])),
+      timeLog,
+      seeAllTimeLogs: canSeeAllTimeLogs(session.user.role),
+      timeLogRange: { from: dayKey(logStart), to: dayKey(new Date(logEnd.getTime() - day)), isDefault: !from && !to },
       projectAnalytics: projectId ? projectAnalytics.filter((p) => p.id === projectId) : projectAnalytics,
       kpis: {
         tickets: tasks.length,
@@ -182,17 +182,66 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       byType: [...typeSums.entries()].map(([type, v]) => ({ type, avgDays: v.sum / v.n })).sort((a, b) => a.avgDays - b.avgDays),
       bugs: { ...bugs, byPriority: [...prio.entries()].map(([label, v]) => ({ label, ...v })) },
       qa,
+      now: { year: new Date().getFullYear(), month: new Date().getMonth() + 1 },
     },
   };
 };
 
-export default function Reports({ currentUser, from: initialFrom, to: initialTo, projectId: initialProject, projectOptions, rows, projectAnalytics, kpis, groups, byType, bugs, qa }: Props) {
+export default function Reports({ currentUser, from: initialFrom, to: initialTo, projectId: initialProject, projectOptions, projectMeta, timeLog, seeAllTimeLogs, timeLogRange, projectAnalytics, kpis, groups, byType, bugs, qa, now }: Props) {
   const router = useRouter();
   const fmt = useFormatDate();
   const [from, setFrom] = useState(initialFrom);
   const [to, setTo] = useState(initialTo);
   const [project, setProject] = useState(initialProject);
   const [dateError, setDateError] = useState<string | null>(null);
+  const [dlYear, setDlYear] = useState(now.year);
+  const [dlMonth, setDlMonth] = useState(now.month);
+  const [dlQuarter, setDlQuarter] = useState(Math.floor((now.month - 1) / 3) + 1);
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const years = Array.from({ length: 6 }, (_, i) => now.year - i);
+
+  // The Time Log page lists the same entries ticket by ticket; these links carry the report's range over.
+  function timeLogHref(o: { project?: string; assignee?: string; from?: string; to?: string }) {
+    const params = new URLSearchParams();
+    if (o.project ?? project) params.set('project', (o.project ?? project) as string);
+    params.set('assignee', o.assignee ?? (seeAllTimeLogs ? '' : currentUser.id));
+    params.set('from', o.from ?? timeLogRange.from);
+    params.set('to', o.to ?? timeLogRange.to);
+    return `/timelog?${params.toString()}`;
+  }
+
+  async function download(kind: 'monthly' | 'quarterly' | 'yearly' | 'kpi') {
+    const params = new URLSearchParams({ type: kind });
+    if (kind !== 'kpi') params.set('year', String(dlYear));
+    if (kind === 'monthly') params.set('month', String(dlMonth));
+    if (kind === 'quarterly') params.set('quarter', String(dlQuarter));
+    if (kind === 'kpi') {
+      if (from) params.set('from', from);
+      if (to) params.set('to', to);
+    }
+    if (project) params.set('project', project);
+    setDownloading(kind);
+    setDownloadError(null);
+    try {
+      const res = await fetch(`/api/reports/download?${params.toString()}`);
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Could not create the report');
+      }
+      const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? `aura-${kind}-report.xlsx`;
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setDownloadError(e instanceof Error ? e.message : 'Could not create the report');
+    } finally {
+      setDownloading(null);
+    }
+  }
 
   function go(f: string, t: string, p: string) {
     const params = new URLSearchParams();
@@ -223,7 +272,6 @@ export default function Reports({ currentUser, from: initialFrom, to: initialTo,
   const pct = (n: number) => (kpis.tickets ? Math.round((n / kpis.tickets) * 100) : 0);
   const maxType = Math.max(1, ...byType.map((b) => b.avgDays));
   const projectName = projectOptions.find((p) => p.id === project)?.name;
-  const exportHref = `/api/reports/analytics-export`;
 
   return (
     <AppShell currentUser={currentUser}>
@@ -235,10 +283,83 @@ export default function Reports({ currentUser, from: initialFrom, to: initialTo,
             {(initialFrom || initialTo) && ` · ${initialFrom ? fmt(initialFrom) : 'start'} – ${initialTo ? fmt(initialTo) : 'today'}`}
           </p>
         </div>
-        <a href={exportHref} style={exportStyle} title="Download analytics as an Excel file">
-          Export to Excel
-        </a>
       </div>
+
+      <section style={{ ...panelStyle, marginTop: 18 }}>
+        <h2 style={h2Style}>Download reports</h2>
+        <p style={{ color: '#4a4768', fontSize: 12, margin: '4px 0 12px' }}>
+          Each download is an Excel workbook with the summary, success and failure counts, trends, projects, people, ticket types, sprints, development activity and every ticket.
+          {currentUser.role === 'ADMIN' ? ' Business sheets (leads, revenue, clients) are included for administrators.' : ''} {project ? `Limited to ${projectName}.` : 'Covers all projects.'} Change the project in the filter below.
+        </p>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 12 }}>
+          <div style={downloadCardStyle}>
+            <b>Monthly report</b>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <select style={dateInputStyle} value={dlMonth} onChange={(e) => setDlMonth(Number(e.target.value))} aria-label="Month">
+                {MONTH_NAMES.map((m, i) => (
+                  <option key={m} value={i + 1}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+              <select style={dateInputStyle} value={dlYear} onChange={(e) => setDlYear(Number(e.target.value))} aria-label="Year">
+                {years.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button type="button" style={downloadButtonStyle} disabled={downloading !== null} onClick={() => download('monthly')}>
+              {downloading === 'monthly' ? 'Preparing…' : 'Download monthly report'}
+            </button>
+          </div>
+          <div style={downloadCardStyle}>
+            <b>Quarterly report</b>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <select style={dateInputStyle} value={dlQuarter} onChange={(e) => setDlQuarter(Number(e.target.value))} aria-label="Quarter">
+                <option value={1}>Q1 (Jan–Mar)</option>
+                <option value={2}>Q2 (Apr–Jun)</option>
+                <option value={3}>Q3 (Jul–Sep)</option>
+                <option value={4}>Q4 (Oct–Dec)</option>
+              </select>
+              <select style={dateInputStyle} value={dlYear} onChange={(e) => setDlYear(Number(e.target.value))} aria-label="Year">
+                {years.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button type="button" style={downloadButtonStyle} disabled={downloading !== null} onClick={() => download('quarterly')}>
+              {downloading === 'quarterly' ? 'Preparing…' : 'Download quarterly report'}
+            </button>
+          </div>
+          <div style={downloadCardStyle}>
+            <b>Yearly report</b>
+            <select style={dateInputStyle} value={dlYear} onChange={(e) => setDlYear(Number(e.target.value))} aria-label="Year">
+              {years.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+            <button type="button" style={downloadButtonStyle} disabled={downloading !== null} onClick={() => download('yearly')}>
+              {downloading === 'yearly' ? 'Preparing…' : 'Download yearly report'}
+            </button>
+          </div>
+          <div style={downloadCardStyle}>
+            <b>KPI metrics</b>
+            <span style={{ fontSize: 12, color: '#4a4768' }}>
+              {from || to ? `${from ? fmt(from) : 'start'} – ${to ? fmt(to) : 'today'} (from the filter below)` : 'Whole history, by month. Use the date filter below to limit it.'}
+            </span>
+            <button type="button" style={{ ...downloadButtonStyle, background: COLORS.ink }} disabled={downloading !== null} onClick={() => download('kpi')}>
+              {downloading === 'kpi' ? 'Preparing…' : 'Download KPI metrics'}
+            </button>
+          </div>
+        </div>
+        {downloadError && <p style={{ color: COLORS.danger, background: COLORS.dangerBg, padding: '8px 12px', borderRadius: 8, fontSize: 13, margin: '12px 0 0' }}>{downloadError}</p>}
+      </section>
 
       <form onSubmit={applyFilter} style={filterRowStyle}>
         <label style={{ ...filterLabelStyle, flex: '1 1 200px' }}>
@@ -421,45 +542,6 @@ export default function Reports({ currentUser, from: initialFrom, to: initialTo,
       </section>
 
       <section style={panelStyle}>
-        <h2 style={h2Style}>Projects in this range</h2>
-        <div className="styled-scroll" style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, marginTop: 10 }}>
-            <thead>
-              <tr style={headRowStyle}>
-                <th style={thStyle}>Project</th>
-                <th style={thStyle}>Client</th>
-                <th style={thStyle}>Created</th>
-                <th style={thStyle}>Tickets</th>
-                <th style={thStyle}>Completed</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id} style={{ borderBottom: `1px solid ${COLORS.border}` }}>
-                  <td style={cellStyle}>
-                    <Link href={`/projects/${r.slug}`} style={{ color: COLORS.ink, fontWeight: 700, textDecoration: 'none' }} title={`View ${r.name}`}>
-                      {r.name}
-                    </Link>
-                  </td>
-                  <td style={cellStyle}>{r.clientName}</td>
-                  <td style={cellStyle}>{fmt(r.createdAt)}</td>
-                  <td style={cellStyle}>{r.taskCount}</td>
-                  <td style={cellStyle}>{r.completedCount}</td>
-                </tr>
-              ))}
-              {rows.length === 0 && (
-                <tr>
-                  <td style={cellStyle} colSpan={5}>
-                    No projects in this range.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section style={panelStyle}>
         <h2 style={h2Style}>Project-wise analytics</h2>
         <p style={{ color: '#4a4768', fontSize: 12, margin: '4px 0 0' }}>
           Every ticket is counted once, by its current status: Success = completed, Failure = currently in Reverted, In Progress = everything else still active.
@@ -469,10 +551,13 @@ export default function Reports({ currentUser, from: initialFrom, to: initialTo,
             <thead>
               <tr style={headRowStyle}>
                 <th style={thStyle}>Project</th>
+                <th style={thStyle}>Client</th>
+                <th style={thStyle}>Created</th>
                 <th style={thStyle}>Total</th>
                 <th style={thStyle}>Success</th>
                 <th style={thStyle}>Failure</th>
                 <th style={thStyle}>In Progress</th>
+                <th style={thStyle}>{seeAllTimeLogs ? 'Time logged' : 'Your time'}</th>
                 <th style={thStyle}>Avg bug resolution</th>
               </tr>
             </thead>
@@ -484,16 +569,23 @@ export default function Reports({ currentUser, from: initialFrom, to: initialTo,
                       {p.name}
                     </Link>
                   </td>
+                  <td style={cellStyle}>{projectMeta[p.id]?.clientName ?? '—'}</td>
+                  <td style={cellStyle}>{projectMeta[p.id] ? fmt(projectMeta[p.id].createdAt) : '—'}</td>
                   <td style={cellStyle}>{p.total}</td>
                   <td style={{ ...cellStyle, color: COLORS.mintText }}>{p.completed}</td>
                   <td style={{ ...cellStyle, color: p.reverted > 0 ? COLORS.danger : undefined }}>{p.reverted}</td>
                   <td style={cellStyle}>{p.inProgress}</td>
+                  <td style={cellStyle}>
+                    <Link href={timeLogHref({ project: p.id })} style={{ color: COLORS.primaryDark, textDecoration: 'none' }} title="See these entries ticket by ticket in the Time Log page">
+                      {formatMinutes(timeLog.byProject.find((b) => b.project === p.name)?.minutes ?? 0)}
+                    </Link>
+                  </td>
                   <td style={cellStyle}>{p.avgBugResolutionDays !== null ? `${p.avgBugResolutionDays.toFixed(1)}d` : '—'}</td>
                 </tr>
               ))}
               {projectAnalytics.length === 0 && (
                 <tr>
-                  <td style={cellStyle} colSpan={6}>
+                  <td style={cellStyle} colSpan={9}>
                     No projects yet.
                   </td>
                 </tr>
@@ -523,7 +615,8 @@ const h2Style: CSSProperties = { fontSize: 16, color: COLORS.ink, margin: 0 };
 const legendStyle: CSSProperties = { display: 'flex', alignItems: 'center', gap: 10, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: '10px 12px' };
 const miniStyle: CSSProperties = { borderRadius: 12, padding: '10px 14px', display: 'flex', flexDirection: 'column', fontSize: 11, fontWeight: 600 };
 const calloutStyle: CSSProperties = { marginTop: 14, background: COLORS.ink, color: '#fff', borderRadius: 12, padding: '12px 14px', fontSize: 13 };
-const exportStyle: CSSProperties = { padding: '12px 22px', borderRadius: 999, background: COLORS.primary, color: '#fff', textDecoration: 'none', fontSize: 14, fontWeight: 700, boxShadow: '0 10px 24px rgba(91,75,255,0.35)' };
+const downloadCardStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 10, border: `1px solid ${COLORS.border}`, borderRadius: 14, padding: 14 };
+const downloadButtonStyle: CSSProperties = { padding: '10px 14px', borderRadius: 999, border: 'none', background: COLORS.primary, color: '#fff', fontWeight: 700, cursor: 'pointer', marginTop: 'auto' };
 const filterRowStyle: CSSProperties = { display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap', marginTop: 18, padding: 14, background: '#fff', border: `1px solid ${COLORS.border}`, borderRadius: 16 };
 const filterLabelStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, fontWeight: 600, color: COLORS.ink };
 const dateInputStyle: CSSProperties = { padding: '9px 12px', borderRadius: 10, border: `1px solid ${COLORS.border}`, font: 'inherit', fontSize: 13, background: '#fff' };
@@ -533,3 +626,4 @@ const headRowStyle: CSSProperties = { textAlign: 'left', borderBottom: `1px soli
 const thStyle: CSSProperties = { padding: '8px 12px', fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#6c68a0', fontWeight: 700 };
 const cellStyle: CSSProperties = { padding: '12px', verticalAlign: 'middle' };
 const initialsStyle: CSSProperties = { width: 28, height: 28, borderRadius: '50%', background: COLORS.primary, color: '#fff', display: 'grid', placeItems: 'center', fontSize: 10, fontStyle: 'normal', fontWeight: 700 };
+

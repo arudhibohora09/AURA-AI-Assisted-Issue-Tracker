@@ -10,16 +10,18 @@ type Props = {
   disabled?: boolean;
   /** Latest selectable AD date ("YYYY-MM-DD"). Later picks are clamped to it. */
   max?: string;
+  /** Earliest selectable AD date. Only enforced by the AD picker; the server checks the rest. */
+  min?: string;
   style?: CSSProperties;
   title?: string;
 };
 
 /** Date picker that follows the AD/BS switch but only ever stores AD, so the API and database are unchanged. */
-export default function DateInput({ value, onChange, required, disabled, max, style, title }: Props) {
+export default function DateInput({ value, onChange, required, disabled, max, min, style, title }: Props) {
   const [mode] = useCalendarMode();
 
   if (mode === 'AD') {
-    return <input style={style} type="date" value={value} max={max} onChange={(e) => onChange(e.target.value)} required={required} disabled={disabled} title={title} />;
+    return <input style={style} type="date" value={value} max={max} min={min} onChange={(e) => onChange(e.target.value)} required={required} disabled={disabled} title={title} />;
   }
 
   const current = value ? adToBs(toLocalDate(value)) : null;

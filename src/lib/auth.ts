@@ -99,6 +99,10 @@ export async function requireUser(
   if (!isStaff(user.role)) {
     return { redirect: { destination: '/business', permanent: false } };
   }
+  // The business development team works inside the Business area, not the internal app.
+  if (user.role === 'SALES' || user.role === 'BUSINESS_MANAGER') {
+    return { redirect: { destination: '/business/team', permanent: false } };
+  }
   return { user };
 }
 
@@ -115,7 +119,28 @@ export async function requireClient(
   if (!user) {
     return { redirect: { destination: '/business/login', permanent: false } };
   }
+  if (user.role === 'SALES' || user.role === 'BUSINESS_MANAGER') {
+    return { redirect: { destination: '/business/team', permanent: false } };
+  }
   if (isStaff(user.role) && user.role !== 'ADMIN') {
+    return { redirect: { destination: '/dashboard', permanent: false } };
+  }
+  return { user };
+}
+
+/** Guards the business development workspace (leads and billing): BD accounts, plus admins. */
+export async function requireBusinessTeam(
+  context: GetServerSidePropsContext
+): Promise<{ user: User } | { redirect: { destination: string; permanent: false } }> {
+  const cookieValue = context.req.cookies[COOKIE_NAME];
+  const user = await loadUser(cookieValue ? verify(cookieValue) : null);
+  if (!user) {
+    return { redirect: { destination: '/business/login', permanent: false } };
+  }
+  if (user.role === 'CLIENT') {
+    return { redirect: { destination: '/business', permanent: false } };
+  }
+  if (user.role !== 'SALES' && user.role !== 'BUSINESS_MANAGER' && user.role !== 'ADMIN') {
     return { redirect: { destination: '/dashboard', permanent: false } };
   }
   return { user };

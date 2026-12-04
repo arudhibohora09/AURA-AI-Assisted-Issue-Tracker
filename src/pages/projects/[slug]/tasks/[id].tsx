@@ -4,22 +4,30 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { AttachmentKind, DeployTarget, RiskLevel, TaskPriority, TaskStatus, TaskType } from '@prisma/client';
+import { canManageDevelopment } from '@/lib/devAccess';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/auth';
-import { ALL_STATUSES, STATUS_LABELS } from '@/lib/statusFlow';
+import { ALL_STATUSES, normalizeStages, STATUS_LABELS } from '@/lib/statusFlow';
 import { renderDescriptionHtml } from '@/lib/richText';
 import { formatFileSize, iconForKind, kindForFile } from '@/lib/attachments';
 import { getActivePresence } from '@/lib/presence';
 import { COLORS } from '@/lib/theme';
 import AppShell from '@/components/AppShell';
 import RichTextEditor from '@/components/RichTextEditor';
+import { usePasteFiles } from '@/hooks/usePasteFiles';
 import AssigneeDropdown from '@/components/AssigneeDropdown';
 import StatusDot from '@/components/StatusDot';
 import { useTaskPresence } from '@/hooks/useTaskPresence';
 import type { PresenceHolder } from '@/hooks/useProjectPresenceSocket';
 import { TASK_TYPES, TYPE_LABELS } from '@/lib/taskTypes';
-import { useFormatDate } from '@/hooks/useCalendarMode';
+import { useFormatDate, DateTime } from '@/hooks/useCalendarMode';
 import DateInput from '@/components/DateInput';
+import DevelopmentPanel from '@/components/DevelopmentPanel';
+import { taskKey } from '@/lib/devKeys';
+import { clientIssueOptions, clientIssueState } from '@/lib/clientIssueStatus';
+import { minutesLoggedToday } from '@/lib/timeLogReport';
+import { canDeleteTask } from '@/lib/taskAccess';
+import { WORKDAY_MINUTES } from '@/lib/timeLogTypes';
 
 type HistoryEntry = {
   id: string;
@@ -41,6 +49,20 @@ type SubtaskRow = {
 type TimeLogRow = { id: string; minutes: number; note: string | null; loggedAt: string; userName: string };
 type CommentRow = { id: string; body: string; createdAt: string; authorName: string };
 
+type DevLinkRow = {
+  id: string;
+  kind: 'BRANCH' | 'COMMIT' | 'PULL_REQUEST' | 'DEPLOYMENT';
+  title: string;
+  url: string | null;
+  state: string | null;
+  author: string | null;
+  branch: string | null;
+  baseBranch: string | null;
+  sha: string | null;
+  environment: string | null;
+  createdAt: string;
+};
+
 type UserOption = { id: string; name: string };
 type SprintOption = { id: string; name: string };
 type AttachmentRow = {
@@ -55,7 +77,8 @@ type AttachmentRow = {
 
 type Props = {
   currentUser: { id: string; name: string; role: string };
-  project: { slug: string; name: string; clientName: string };
+  project: { id: string; slug: string; name: string; clientName: string; stages: TaskStatus[]; keyPrefix: string | null };
+  devLinks: DevLinkRow[];
   task: {
     id: string;
     number: number;
@@ -68,12 +91,19 @@ type Props = {
     isHalted: boolean;
     riskLevel: string | null;
     storyPoints: number | null;
+    /** A lead marked this as a structural change: the release containing it raises the major version. */
+    architecturalChange: boolean;
+    /** The version this ticket shipped in (X.Y.Z.A), once a production release has happened. */
+    releaseVersion: string | null;
     deployTarget: string | null;
     aiSummary: string | null;
     deadline: string | null;
     estimatedMinutes: number | null;
     createdAt: string;
     createdByName: string;
+    createdById: string;
+    /** Set when business development forwarded this from a client. Developers never see the client's identity. */
+    fromClient: { via: string | null } | null;
     assignees: string[];
     assigneeIds: string[];
     attachments: AttachmentRow[];
@@ -88,6 +118,9 @@ type Props = {
   users: UserOption[];
   sprints: SprintOption[];
   initialHolder: PresenceHolder;
+  todayMinutes: number;
+  /** Lead, project manager or admin: may mark a ticket as an architectural change. */
+  canFlagMajor: boolean;
 };
 
 export const getServerSideProps: GetServerSideProps<Props> = async (context) => {
@@ -101,6 +134,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   const project = await prisma.project.findUnique({ where: { slug } });
   if (!project) return { notFound: true };
 
+  const concern = await prisma.clientConcern.findUnique({ where: { taskId: id }, select: { forwardedBy: { select: { name: true } } } });
+
   const task = await prisma.task.findFirst({
     where: { id, projectId: project.id },
     include: {
@@ -113,6 +148,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       comments: { orderBy: { createdAt: 'asc' }, include: { author: true } },
       attachments: { orderBy: { createdAt: 'asc' } },
       sprint: true,
+      devLinks: { orderBy: { createdAt: 'desc' } },
+      release: { select: { version: true } },
     },
   });
   if (!task) return { notFound: true };
@@ -126,10 +163,25 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   return {
     props: {
       currentUser: { id: session.user.id, name: session.user.name, role: session.user.role },
-      project: { slug: project.slug, name: project.name, clientName: project.clientName },
+      project: { id: project.id, slug: project.slug, name: project.name, clientName: project.clientName, stages: normalizeStages(project.stages), keyPrefix: project.keyPrefix },
+      devLinks: task.devLinks.map((l) => ({
+        id: l.id,
+        kind: l.kind,
+        title: l.title,
+        url: l.url,
+        state: l.state,
+        author: l.author,
+        branch: l.branch,
+        baseBranch: l.baseBranch,
+        sha: l.sha,
+        environment: l.environment,
+        createdAt: l.createdAt.toISOString(),
+      })),
       users: users.map((u) => ({ id: u.id, name: u.name })),
       sprints,
       initialHolder: presenceMap.get(task.id) ?? null,
+      todayMinutes: await minutesLoggedToday(session.user.id),
+      canFlagMajor: await canManageDevelopment(session.user, project.id),
       task: {
         id: task.id,
         number: task.number,
@@ -142,12 +194,16 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         isHalted: task.isHalted,
         riskLevel: task.riskLevel,
         storyPoints: task.storyPoints,
+        architecturalChange: task.architecturalChange,
+        releaseVersion: task.release?.version ?? null,
         deployTarget: task.deployTarget,
         aiSummary: task.aiSummary,
         deadline: task.deadline ? task.deadline.toISOString() : null,
         estimatedMinutes: task.estimatedMinutes,
         createdAt: task.createdAt.toISOString(),
-        createdByName: task.createdBy.name,
+        createdByName: concern && task.createdBy.role === 'CLIENT' ? 'Client' : task.createdBy.name,
+        createdById: task.createdById,
+        fromClient: concern ? { via: concern.forwardedBy?.name ?? null } : null,
         assignees: task.assignees.map((a) => a.user.name),
         assigneeIds: task.assignees.map((a) => a.userId),
         attachments: task.attachments.map((a) => ({
@@ -202,12 +258,8 @@ const DEPLOY_TARGETS: DeployTarget[] = ['STAGING', 'PRODUCTION'];
 const DEPLOY_TARGET_LABELS: Record<DeployTarget, string> = { STAGING: 'Staging', PRODUCTION: 'Production' };
 const PRIORITY_COLORS: Record<string, string> = { LOW: '#6B7280', NORMAL: '#0369A1', HIGH: '#B45309', URGENT: '#C0392B' };
 
-const TABS = ['Description', 'Sub tasks', 'Assignees', 'Status History', 'Time Log', 'Discussion', 'File'] as const;
+const TABS = ['Description', 'Development', 'Sub tasks', 'Assignees', 'Status History', 'Time Log', 'Discussion', 'File'] as const;
 type Tab = (typeof TABS)[number];
-
-function canDeleteTicket(role: string) {
-  return role === 'ADMIN' || role === 'PROJECT_MANAGER';
-}
 
 function initials(name: string) {
   return name.split(' ').map((p) => p[0]).slice(0, 2).join('').toUpperCase();
@@ -217,17 +269,21 @@ export default function TaskDetail({
   currentUser,
   project,
   task: initialTask,
-  history,
+  devLinks,
+  history: initialHistory,
   subtasks: initialSubtasks,
   timeLogs: initialTimeLogs,
   comments: initialComments,
   users,
   sprints,
   initialHolder,
+  todayMinutes: initialTodayMinutes,
+  canFlagMajor,
 }: Props) {
   const fmt = useFormatDate();
   const router = useRouter();
   const [task, setTask] = useState(initialTask);
+  const [history, setHistory] = useState(initialHistory);
   const [nextStatus, setNextStatus] = useState<TaskStatus>(initialTask.status);
   const [savingStatus, setSavingStatus] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -249,18 +305,21 @@ export default function TaskDetail({
   const [editDeployTarget, setEditDeployTarget] = useState<DeployTarget | ''>((initialTask.deployTarget as DeployTarget) || '');
   const [editDeadline, setEditDeadline] = useState(initialTask.deadline ? initialTask.deadline.slice(0, 10) : '');
   const [editSprintId, setEditSprintId] = useState(initialTask.sprintId ?? '');
+  const [editArchitectural, setEditArchitectural] = useState(initialTask.architecturalChange);
   const [editAssigneeIds, setEditAssigneeIds] = useState<string[]>(initialTask.assigneeIds);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const [attachments, setAttachments] = useState(initialTask.attachments);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
 
   const [subtasks, setSubtasks] = useState(initialSubtasks);
 
   const [timeLogs, setTimeLogs] = useState(initialTimeLogs);
   const [logMinutes, setLogMinutes] = useState('');
+  const [todayMinutes, setTodayMinutes] = useState(initialTodayMinutes);
   const [logNote, setLogNote] = useState('');
   const [loggingTime, setLoggingTime] = useState(false);
 
@@ -320,6 +379,7 @@ export default function TaskDetail({
     setEditDeployTarget((task.deployTarget as DeployTarget) || '');
     setEditDeadline(task.deadline ? task.deadline.slice(0, 10) : '');
     setEditSprintId(task.sprintId ?? '');
+    setEditArchitectural(task.architecturalChange);
     setEditAssigneeIds(task.assigneeIds);
     setEditing(true);
   }
@@ -343,6 +403,8 @@ export default function TaskDetail({
           deployTarget: editDeployTarget || null,
           deadline: editDeadline || null,
           sprintId: editSprintId || null,
+          // Only sent when it changed, so people who cannot change it can still save everything else.
+          ...(editArchitectural !== task.architecturalChange ? { architecturalChange: editArchitectural } : {}),
           assigneeIds: editAssigneeIds,
         }),
       });
@@ -363,6 +425,7 @@ export default function TaskDetail({
         deadline: data.task.deadline,
         sprintId: data.task.sprintId,
         sprintName: sprints.find((s) => s.id === data.task.sprintId)?.name ?? null,
+        architecturalChange: data.task.architecturalChange,
         assignees: data.task.assignees,
         assigneeIds: data.task.assigneeIds,
       }));
@@ -374,7 +437,7 @@ export default function TaskDetail({
     }
   }
 
-  async function uploadAttachments(fileList: FileList | null) {
+  async function uploadAttachments(fileList: FileList | File[] | null) {
     if (!fileList || fileList.length === 0) return;
     setUploadingAttachment(true);
     setError(null);
@@ -398,6 +461,13 @@ export default function TaskDetail({
       if (attachmentInputRef.current) attachmentInputRef.current.value = '';
     }
   }
+
+  // Ctrl+V anywhere on the ticket (comments, description, any tab) attaches a pasted screenshot or file to the ticket.
+  usePasteFiles(async (files) => {
+    await uploadAttachments(files);
+    setPasteNotice(`${files.length === 1 ? files[0].name : `${files.length} files`} attached to this ticket. Find it in the File tab.`);
+    setTimeout(() => setPasteNotice(null), 5000);
+  });
 
   async function deleteTicket() {
     if (!window.confirm(`Delete "${task.name}"? This can't be undone.`)) return;
@@ -455,6 +525,7 @@ export default function TaskDetail({
         return;
       }
       setTimeLogs((prev) => [...prev, data.entry]);
+      if (typeof data.todayMinutes === 'number') setTodayMinutes(data.todayMinutes);
       setLogMinutes('');
       setLogNote('');
     } catch {
@@ -504,7 +575,13 @@ export default function TaskDetail({
         setError(data.error || 'Failed to update status');
         return;
       }
+      const previousStatus = task.status;
       setTask((t) => ({ ...t, status: data.status }));
+      // Show the change in Status History right away instead of waiting for a reload.
+      setHistory((h) => [
+        ...h,
+        { id: `local-${Date.now()}`, fromStatus: previousStatus, toStatus: data.status, changedAt: new Date().toISOString(), changedByName: currentUser.name, note: null },
+      ]);
     } catch {
       setError('Network error');
     } finally {
@@ -542,6 +619,11 @@ export default function TaskDetail({
         </p>
       )}
 
+      {pasteNotice && (
+        <p style={{ color: '#12805A', background: '#E3F9EF', padding: '8px 12px', borderRadius: 6, fontSize: 13 }} role="status">
+          {pasteNotice}
+        </p>
+      )}
       {error && (
         <p style={{ color: COLORS.danger, background: COLORS.dangerBg, padding: '8px 12px', borderRadius: 4 }}>
           {error}
@@ -654,6 +736,17 @@ export default function TaskDetail({
               </label>
             )}
           </div>
+          {!task.releaseVersion && (
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, color: canFlagMajor ? COLORS.ink : '#888' }}>
+              <input type="checkbox" checked={editArchitectural} disabled={!canFlagMajor} onChange={(e) => setEditArchitectural(e.target.checked)} style={{ marginTop: 3 }} />
+              <span>
+                <b>Architectural change</b>
+                <span style={{ display: 'block', fontSize: 12, color: '#888' }}>
+                  A structural shift. The release that contains this ticket raises the first version number (X).{canFlagMajor ? '' : ' Only a project lead, project manager or admin can change this.'}
+                </span>
+              </span>
+            </label>
+          )}
           <label style={editLabelStyle}>
             Assignees
             <AssigneeDropdown users={users} selectedIds={editAssigneeIds} onChange={setEditAssigneeIds} />
@@ -669,11 +762,25 @@ export default function TaskDetail({
         </form>
       ) : (
         <>
+          {task.fromClient && (
+            <div style={clientBannerStyle} role="note">
+              <b>Reported by a client</b>
+              {task.fromClient.via ? (
+                <>
+                  {' '}
+                  and forwarded by <b>{task.fromClient.via}</b> (business development).
+                </>
+              ) : (
+                '.'
+              )}{' '}
+              The description below is the business team&apos;s brief. Have a question? Comment on this ticket and they will ask the client.
+            </div>
+          )}
           <div style={detailHeaderStyle}>
             <div style={{ minWidth: 0 }}>
               <div style={dateRowStyle}>📅 {fmt(task.createdAt)}</div>
               <h1 style={{ margin: '6px 0 4px', color: COLORS.ink, fontSize: 22 }}>
-                <span style={{ color: '#aaa', fontWeight: 400 }}>#{task.number}</span> {task.name}
+                <span style={{ color: '#aaa', fontWeight: 400 }}>{taskKey(project.keyPrefix, task.number)}</span> {task.name}
               </h1>
               <p style={{ color: '#888', margin: '0 0 10px', fontSize: 13 }}>
                 {task.parentTask ? task.parentTask.name : project.name} · {STATUS_LABELS[task.status]}
@@ -682,6 +789,16 @@ export default function TaskDetail({
               <span style={{ ...priorityChipStyle, background: PRIORITY_COLORS[task.priority] ?? COLORS.ink }}>
                 {task.priority}
               </span>
+              {task.releaseVersion && (
+                <Link href={`/projects/${project.slug}/development`} style={sprintChipStyle} title={`Shipped in release ${task.releaseVersion}`}>
+                  Released in {task.releaseVersion}
+                </Link>
+              )}
+              {task.architecturalChange && (
+                <span style={sprintChipStyle} title="A lead marked this as an architectural change">
+                  Architectural change
+                </span>
+              )}
               {task.sprintName && (
                 <Link
                   href={`/projects/${project.slug}/sprints`}
@@ -694,18 +811,37 @@ export default function TaskDetail({
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10, flexShrink: 0 }}>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <select
-                  style={editInputStyle}
-                  value={nextStatus}
-                  onChange={(e) => setNextStatus(e.target.value as TaskStatus)}
-                  title="Choose a new status for this ticket"
-                >
-                  {ALL_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {STATUS_LABELS[s]}
-                    </option>
-                  ))}
-                </select>
+                {task.fromClient ? (
+                  // Client issues have three simple states instead of the full pipeline.
+                  <select
+                    style={editInputStyle}
+                    value={clientIssueOptions(project.stages).find((o) => o.state === clientIssueState(nextStatus))?.status ?? nextStatus}
+                    onChange={(e) => {
+                      const picked = e.target.value as TaskStatus;
+                      setNextStatus(clientIssueState(picked) === clientIssueState(task.status) ? task.status : picked);
+                    }}
+                    title="Mark this client issue"
+                  >
+                    {clientIssueOptions(project.stages).map((o) => (
+                      <option key={o.state} value={o.status}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    style={editInputStyle}
+                    value={nextStatus}
+                    onChange={(e) => setNextStatus(e.target.value as TaskStatus)}
+                    title="Choose a new status for this ticket"
+                  >
+                    {ALL_STATUSES.filter((s) => project.stages.includes(s) || s === task.status).map((s) => (
+                      <option key={s} value={s}>
+                        {STATUS_LABELS[s]}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {nextStatus !== task.status && (
                   <button style={primaryButtonStyle} disabled={savingStatus} onClick={updateStatus} title="Save the new status">
                     {savingStatus ? 'Saving…' : 'Update'}
@@ -721,7 +857,7 @@ export default function TaskDetail({
                   <button style={secondaryButtonStyle} onClick={startEdit} title="Edit this ticket">
                     Edit
                   </button>
-                  {canDeleteTicket(currentUser.role) && (
+                  {canDeleteTask(currentUser, task) && (
                     <button style={dangerButtonStyle} onClick={deleteTicket} disabled={deleting} title="Permanently delete this ticket">
                       {deleting ? 'Deleting…' : 'Delete'}
                     </button>
@@ -732,7 +868,7 @@ export default function TaskDetail({
           </div>
 
           <div style={tabBarStyle}>
-            {TABS.map((tab) => (
+            {TABS.filter((tab) => !(task.fromClient && tab === 'Sub tasks')).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -742,6 +878,7 @@ export default function TaskDetail({
               >
                 {tab}
                 {tab === 'Discussion' && comments.length > 0 && <span style={tabBadgeStyle}>{comments.length}</span>}
+                {tab === 'Development' && devLinks.length > 0 && <span style={tabBadgeStyle}>{devLinks.length}</span>}
                 {tab === 'File' && attachments.length > 0 && <span style={tabBadgeStyle}>{attachments.length}</span>}
                 {tab === 'Sub tasks' && subtasks.length > 0 && <span style={tabBadgeStyle}>{subtasks.length}</span>}
               </button>
@@ -752,7 +889,10 @@ export default function TaskDetail({
             {activeTab === 'Description' && (
               <>
                 <div style={metaGridStyle}>
-                  <MetaField label="Type" value={task.taskType} />
+                  <MetaField label="Type" value={TYPE_LABELS[task.taskType as TaskType] ?? task.taskType} />
+                  {task.riskLevel && <MetaField label="Severity" value={task.riskLevel} />}
+                  {task.deadline && <MetaField label="Deadline" value={fmt(task.deadline)} />}
+                  {task.deployTarget && <MetaField label="Environment" value={DEPLOY_TARGET_LABELS[task.deployTarget as DeployTarget] ?? task.deployTarget} />}
                 </div>
                 <div style={descriptionBodyStyle}>
                   <div dangerouslySetInnerHTML={{ __html: renderDescriptionHtml(task.description) }} />
@@ -765,6 +905,8 @@ export default function TaskDetail({
                 </div>
               </>
             )}
+
+            {activeTab === 'Development' && <DevelopmentPanel links={devLinks} keyPrefix={project.keyPrefix} number={task.number} slug={project.slug} />}
 
             {activeTab === 'Sub tasks' && (
               <>
@@ -794,7 +936,7 @@ export default function TaskDetail({
                         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
                           <StatusDot status={s.status} />
                           <span style={{ fontSize: 11, color: '#999' }}>{s.priority}</span>
-                          <span style={{ fontSize: 11, color: '#999' }}>{s.taskType}</span>
+                          <span style={{ fontSize: 11, color: '#999' }}>{TYPE_LABELS[s.taskType as TaskType] ?? s.taskType}</span>
                         </div>
                       </div>
                       <div style={{ display: 'flex' }}>
@@ -840,13 +982,13 @@ export default function TaskDetail({
               <ul style={{ listStyle: 'none', padding: 0, margin: 0, fontSize: 13, color: '#555', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <li>
                   Ticket opened by <strong style={{ color: COLORS.ink }}>{task.createdByName}</strong> on{' '}
-                  {new Date(task.createdAt).toLocaleString()}
+                  <DateTime value={task.createdAt} />
                 </li>
                 {history.map((h) => (
                   <li key={h.id}>
                     Status changed {h.fromStatus ? `from ${STATUS_LABELS[h.fromStatus]} ` : ''}to{' '}
                     <strong style={{ color: COLORS.ink }}>{STATUS_LABELS[h.toStatus]}</strong> by{' '}
-                    <strong style={{ color: COLORS.ink }}>{h.changedByName}</strong> on {new Date(h.changedAt).toLocaleString()}
+                    <strong style={{ color: COLORS.ink }}>{h.changedByName}</strong> on <DateTime value={h.changedAt} />
                     {h.note && <div style={{ color: '#888', marginTop: 2 }}>{h.note}</div>}
                   </li>
                 ))}
@@ -856,11 +998,40 @@ export default function TaskDetail({
 
             {activeTab === 'Time Log' && (
               <>
+                <div style={{ marginBottom: 10, padding: '10px 12px', borderRadius: 10, background: todayMinutes >= WORKDAY_MINUTES ? COLORS.mintTint : COLORS.cream, fontSize: 13 }}>
+                  <b>Today: {todayMinutes} / {WORKDAY_MINUTES} min</b> across all your tickets ·{' '}
+                  {todayMinutes >= WORKDAY_MINUTES ? 'your day is fully logged.' : `${WORKDAY_MINUTES - todayMinutes} min left to log.`}
+                  <span style={{ display: 'block', height: 6, borderRadius: 3, background: '#efeef6', marginTop: 6, overflow: 'hidden' }}>
+                    <span style={{ display: 'block', width: `${Math.min(100, (todayMinutes / WORKDAY_MINUTES) * 100)}%`, height: '100%', background: COLORS.mint }} />
+                  </span>
+                </div>
+                {(() => {
+                  // The same entries feed Project Report > Project time log and the Time Log page.
+                  const ticketTotal = timeLogs.reduce((s, t) => s + t.minutes, 0);
+                  const byPerson = new Map<string, number>();
+                  for (const t of timeLogs) byPerson.set(t.userName, (byPerson.get(t.userName) ?? 0) + t.minutes);
+                  const to = new Date();
+                  const from = new Date(to.getFullYear(), to.getMonth(), to.getDate() - 89);
+                  const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                  const params = new URLSearchParams({ project: project.id, assignee: currentUser.role === 'ADMIN' ? '' : currentUser.id, from: ymd(from), to: ymd(to) });
+                  return (
+                    <div style={{ marginBottom: 10, padding: '10px 12px', borderRadius: 10, border: `1px solid ${COLORS.border}`, fontSize: 13 }}>
+                      <b>This ticket: {ticketTotal} min</b> ({Math.floor(ticketTotal / 60)}h {ticketTotal % 60}m) in {timeLogs.length} {timeLogs.length === 1 ? 'entry' : 'entries'}
+                      {byPerson.size > 0 && <span style={{ color: '#666' }}> · {[...byPerson.entries()].map(([name, m]) => `${name} ${m}m`).join(' · ')}</span>}
+                      <div style={{ marginTop: 4 }}>
+                        <Link href={`/timelog?${params.toString()}`} style={{ color: COLORS.primaryDark, fontSize: 12 }} title="Open this project's entries in the Time Log report">
+                          See it in the time log report →
+                        </Link>
+                      </div>
+                    </div>
+                  );
+                })()}
+                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: '#999', marginBottom: 4 }}>History (past entries cannot be changed)</div>
                 <ul style={{ listStyle: 'none', padding: 0, margin: 0, fontSize: 13, color: '#555' }}>
                   {timeLogs.map((t) => (
                     <li key={t.id} style={{ padding: '3px 0' }}>
                       <strong style={{ color: COLORS.ink }}>{t.userName}</strong> logged {t.minutes}m
-                      {t.note ? ` — ${t.note}` : ''} · {new Date(t.loggedAt).toLocaleString()}
+                      {t.note ? ` — ${t.note}` : ''} · <DateTime value={t.loggedAt} />
                     </li>
                   ))}
                   {timeLogs.length === 0 && <p style={{ color: '#aaa', fontSize: 13 }}>No time logged yet.</p>}
@@ -870,6 +1041,8 @@ export default function TaskDetail({
                     style={{ ...smallInputStyle, width: 90 }}
                     type="number"
                     min={1}
+                    max={Math.max(1, WORKDAY_MINUTES - todayMinutes)}
+                    disabled={todayMinutes >= WORKDAY_MINUTES}
                     value={logMinutes}
                     onChange={(e) => setLogMinutes(e.target.value)}
                     placeholder="Minutes"
@@ -881,7 +1054,7 @@ export default function TaskDetail({
                     onChange={(e) => setLogNote(e.target.value)}
                     placeholder="What did you work on? (optional)"
                   />
-                  <button type="submit" style={secondaryButtonStyle} disabled={loggingTime} title="Log this time entry">
+                  <button type="submit" style={secondaryButtonStyle} disabled={loggingTime || todayMinutes >= WORKDAY_MINUTES} title="Log this time entry for today">
                     Log time
                   </button>
                 </form>
@@ -894,7 +1067,7 @@ export default function TaskDetail({
                   {comments.map((c) => (
                     <div key={c.id} style={{ fontSize: 14 }}>
                       <div style={{ fontSize: 12, color: '#888' }}>
-                        <strong style={{ color: COLORS.ink }}>{c.authorName}</strong> · {new Date(c.createdAt).toLocaleString()}
+                        <strong style={{ color: COLORS.ink }}>{c.authorName}</strong> · <DateTime value={c.createdAt} />
                       </div>
                       <div style={{ whiteSpace: 'pre-wrap' }}>{c.body}</div>
                     </div>
@@ -952,6 +1125,7 @@ export default function TaskDetail({
                   >
                     {uploadingAttachment ? 'Uploading…' : '+ Add files'}
                   </button>
+                  <span style={{ marginLeft: 10, fontSize: 12, color: '#888' }}>or press Ctrl+V to paste a screenshot</span>
                   <input ref={attachmentInputRef} type="file" accept="*/*" multiple hidden onChange={(e) => uploadAttachments(e.target.files)} />
                 </div>
               </>
@@ -1201,3 +1375,5 @@ const miniAvatarStyle: CSSProperties = {
   justifyContent: 'center',
   border: '1.5px solid #fff',
 };
+
+const clientBannerStyle: CSSProperties = { background: '#E0F2FE', color: '#075985', border: '1px solid #BAE6FD', borderRadius: 12, padding: '10px 14px', fontSize: 13, marginBottom: 12, lineHeight: 1.5 };

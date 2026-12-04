@@ -1,7 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { AttachmentKind, TaskPriority } from '@prisma/client';
+import type { TaskPriority } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
+import { serializeConcern } from '@/lib/clientDesk';
 
 const URGENCY_TO_PRIORITY: Record<string, TaskPriority> = {
   LOW: 'LOW',
@@ -9,44 +10,7 @@ const URGENCY_TO_PRIORITY: Record<string, TaskPriority> = {
   HIGH: 'URGENT',
 };
 
-type ConcernAttachment = {
-  id: string;
-  kind: AttachmentKind;
-  storagePath: string;
-  filename: string;
-  mimeType: string;
-  sizeBytes: number;
-  caption: string | null;
-};
-
-function serialize(c: {
-  id: string;
-  name: string;
-  description: string;
-  status: string;
-  priority: string;
-  createdAt: Date;
-  attachments: ConcernAttachment[];
-}) {
-  return {
-    id: c.id,
-    name: c.name,
-    description: c.description,
-    status: c.status,
-    priority: c.priority,
-    createdAt: c.createdAt.toISOString(),
-    attachments: c.attachments.map((a) => ({
-      id: a.id,
-      kind: a.kind,
-      url: `/api/uploads/${a.storagePath}`,
-      filename: a.filename,
-      mimeType: a.mimeType,
-      sizeBytes: a.sizeBytes,
-      caption: a.caption,
-    })),
-  };
-}
-
+/** PATCH { subject, description, urgency }: a client edits their own concern until business development has forwarded it. */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const { id } = req.query;
   if (typeof id !== 'string') {
@@ -61,25 +25,27 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(403).json({ error: 'This endpoint is for business accounts only' });
   }
 
-  const concern = await prisma.task.findUnique({ where: { id } });
-  if (!concern || concern.taskType !== 'CLIENT_CONCERN' || concern.createdById !== user.id) {
+  const concern = await prisma.clientConcern.findUnique({ where: { id } });
+  if (!concern || concern.clientUserId !== user.id) {
     return res.status(404).json({ error: 'Concern not found' });
   }
 
   if (req.method === 'PATCH') {
+    if (concern.status !== 'NEW') {
+      return res.status(409).json({ error: 'This concern is already being handled, so it can no longer be edited. Send a message instead.' });
+    }
     const { subject, description, urgency } = req.body ?? {};
     if (typeof subject !== 'string' || !subject.trim() || typeof description !== 'string' || !description.trim()) {
       return res.status(400).json({ error: 'Subject and description are required' });
     }
     const priority = URGENCY_TO_PRIORITY[typeof urgency === 'string' ? urgency : 'NORMAL'] ?? 'NORMAL';
 
-    const updated = await prisma.task.update({
+    const updated = await prisma.clientConcern.update({
       where: { id },
-      data: { name: subject.trim(), description: description.trim(), priority },
-      include: { attachments: true },
+      data: { subject: subject.trim(), description: description.trim(), priority },
+      include: { attachments: true, task: { select: { status: true } } },
     });
-
-    return res.status(200).json({ concern: serialize(updated) });
+    return res.status(200).json({ concern: serializeConcern({ ...updated, status: updated.status }) });
   }
 
   res.setHeader('Allow', 'PATCH');

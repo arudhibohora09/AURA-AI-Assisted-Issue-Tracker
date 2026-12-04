@@ -57,3 +57,36 @@ export function formatDate(value: string | Date | null | undefined, mode: Calend
   }
   return `${date.getDate()} ${AD_MONTHS[date.getMonth()]} ${date.getFullYear()}`;
 }
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const AD_MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "Friday, 4 December 2026" in AD, "Friday, 19 Mangsir 2083 BS" in BS. */
+export function formatLongDate(value: string | Date | null | undefined, mode: CalendarMode): string {
+  if (!value) return '';
+  const date = toLocalDate(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const bs = mode === 'BS' ? adToBs(date) : null;
+  if (bs) return `${WEEKDAYS[date.getDay()]}, ${bs.d} ${BS_MONTHS[bs.m - 1]} ${bs.y} BS`;
+  return `${WEEKDAYS[date.getDay()]}, ${date.getDate()} ${AD_MONTHS_LONG[date.getMonth()]} ${date.getFullYear()}`;
+}
+
+/** Short day label for charts: "Nov 29" in AD, "13 Mangsir" in BS. */
+export function formatShortDate(value: string | Date | null | undefined, mode: CalendarMode): string {
+  if (!value) return '';
+  const date = toLocalDate(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const bs = mode === 'BS' ? adToBs(date) : null;
+  if (bs) return `${bs.d} ${BS_MONTHS[bs.m - 1]}`;
+  return `${AD_MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
+/** A date plus the clock time: "4 Dec 2026, 9:03 PM" (BS date in BS mode). Times are always local. */
+export function formatDateTime(value: string | Date | null | undefined, mode: CalendarMode): string {
+  if (!value) return '';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const h = date.getHours();
+  const time = `${h % 12 === 0 ? 12 : h % 12}:${String(date.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  return `${formatDate(date, mode)}, ${time}`;
+}

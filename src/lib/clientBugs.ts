@@ -10,7 +10,7 @@ export type ClientBugRow = {
   reportedAt: string;
 };
 
-/** Bugs a client raised (taskType CLIENT_CONCERN) whose report date falls on `date`, newest first. */
+/** Client issues forwarded to the developers by business development (taskType CLIENT_CONCERN) on `date`, newest first. */
 export async function getClientBugsForDate(date: Date): Promise<ClientBugRow[]> {
   const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);

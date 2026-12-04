@@ -1,13 +1,16 @@
+import { summarizeTasks } from '@/lib/sprints';
 import type { GetServerSideProps } from 'next';
 import type { CSSProperties, FormEvent } from 'react';
 import { useRef, useState } from 'react';
 import { AttachmentKind } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireClient } from '@/lib/auth';
-import { STATUS_LABELS } from '@/lib/statusFlow';
+import { PROGRESS_COLORS, type ClientProgress } from '@/lib/concernTypes';
+import { serializeConcern } from '@/lib/clientDesk';
 import { AURA_COLORS, CLIENT_COLORS } from '@/lib/theme';
 import { formatFileSize, iconForKind, kindForFile } from '@/lib/attachments';
 import BusinessShell from '@/components/BusinessShell';
+import { pasteFilesHandler, usePasteFiles } from '@/hooks/usePasteFiles';
 import { useFormatDate } from '@/hooks/useCalendarMode';
 
 type ConcernAttachment = {
@@ -24,7 +27,9 @@ type Concern = {
   id: string;
   name: string;
   description: string;
-  status: string;
+  progress: ClientProgress;
+  resolution: string | null;
+  editable: boolean;
   priority: string;
   createdAt: string;
   projectName?: string;
@@ -67,7 +72,7 @@ async function loadHero(projectId: string): Promise<Hero | null> {
     total: project.tasks.length,
     done: project.tasks.filter((t) => t.status === 'COMPLETED').length,
     sprint: sprint
-      ? { name: sprint.name, endDate: sprint.endDate.toISOString(), daysLeft, items: sprint.tasks.length, itemsDone: sprint.tasks.filter((t) => t.status === 'COMPLETED').length }
+      ? { name: sprint.name, endDate: sprint.endDate.toISOString(), daysLeft, items: sprint.tasks.length, itemsDone: summarizeTasks(sprint.tasks, sprint.endStage).completed }
       : null,
   };
 }
@@ -82,10 +87,10 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   });
 
   if (profile) {
-    const concerns = await prisma.task.findMany({
-      where: { projectId: profile.projectId, createdById: session.user.id, taskType: 'CLIENT_CONCERN' },
+    const concerns = await prisma.clientConcern.findMany({
+      where: { clientUserId: session.user.id },
       orderBy: { createdAt: 'desc' },
-      include: { attachments: true },
+      include: { attachments: true, task: { select: { status: true } } },
     });
     return {
       props: {
@@ -96,23 +101,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         isAdminPreview: false,
         projects: [],
         defaultProjectId: profile.projectId,
-        concerns: concerns.map((c) => ({
-          id: c.id,
-          name: c.name,
-          description: c.description,
-          status: c.status,
-          priority: c.priority,
-          createdAt: c.createdAt.toISOString(),
-          attachments: c.attachments.map((a) => ({
-            id: a.id,
-            kind: a.kind,
-            url: `/api/uploads/${a.storagePath}`,
-            filename: a.filename,
-            mimeType: a.mimeType,
-            sizeBytes: a.sizeBytes,
-            caption: a.caption,
-          })),
-        })),
+        concerns: concerns.map((c) => serializeConcern(c)),
       },
     };
   }
@@ -121,10 +110,10 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   // admin personally raised while testing are shown; other clients' concerns stay private.
   const [projects, concerns] = await Promise.all([
     prisma.project.findMany({ orderBy: { name: 'asc' } }),
-    prisma.task.findMany({
-      where: { taskType: 'CLIENT_CONCERN', createdById: session.user.id },
+    prisma.clientConcern.findMany({
+      where: { clientUserId: session.user.id },
       orderBy: { createdAt: 'desc' },
-      include: { project: true, attachments: true },
+      include: { project: true, attachments: true, task: { select: { status: true } } },
     }),
   ]);
 
@@ -137,24 +126,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       isAdminPreview: true,
       projects: projects.map((p) => ({ id: p.id, name: p.name })),
       defaultProjectId: projects[0]?.id ?? '',
-      concerns: concerns.map((c) => ({
-        id: c.id,
-        name: c.name,
-        description: c.description,
-        status: c.status,
-        priority: c.priority,
-        createdAt: c.createdAt.toISOString(),
-        projectName: c.project.name,
-        attachments: c.attachments.map((a) => ({
-          id: a.id,
-          kind: a.kind,
-          url: `/api/uploads/${a.storagePath}`,
-          filename: a.filename,
-          mimeType: a.mimeType,
-          sizeBytes: a.sizeBytes,
-          caption: a.caption,
-        })),
-      })),
+      concerns: concerns.map((c) => serializeConcern({ ...c, projectName: c.project.name })),
     },
   };
 };
@@ -209,7 +181,7 @@ export default function BusinessHome({ hero,
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
-  function addFiles(fileList: FileList | null) {
+  function addFiles(fileList: FileList | File[] | null) {
     if (!fileList) return;
     // Snapshot the files before touching the input's value — resetting `.value` clears
     // the live FileList in place, so reading it lazily inside setState would see nothing.
@@ -217,6 +189,9 @@ export default function BusinessHome({ hero,
     if (fileInputRef.current) fileInputRef.current.value = '';
     setPending((prev) => [...prev, ...files]);
   }
+
+  // Ctrl+V in the concern form attaches a pasted screenshot or copied file to the concern.
+  const { prefer: preferConcernForm } = usePasteFiles((files) => addFiles(files));
 
   function removePending(index: number) {
     setPending((prev) => prev.filter((_, i) => i !== index));
@@ -255,7 +230,7 @@ export default function BusinessHome({ hero,
     const form = new FormData();
     form.append(item.kind, item.file, item.file.name);
     if (item.description.trim()) form.append('caption', item.description.trim());
-    const res = await fetch(`/api/tasks/${taskId}/attachments`, { method: 'POST', body: form });
+    const res = await fetch(`/api/business/concerns/${taskId}/attachments`, { method: 'POST', body: form });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || `Failed to upload ${item.label}`);
@@ -384,7 +359,7 @@ export default function BusinessHome({ hero,
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, flex: '0 1 300px' }}>
             <HeroStat label="Current sprint" value={hero.sprint?.name ?? '-'} note={hero.sprint ? `ends ${fmt(hero.sprint.endDate)}` : 'none active'} />
             <HeroStat label="Days left" value={hero.sprint ? String(hero.sprint.daysLeft) : '-'} accent />
-            <HeroStat label="Open concerns" value={String(concerns.filter((c) => c.status !== 'COMPLETED').length)} />
+            <HeroStat label="Open concerns" value={String(concerns.filter((c) => c.progress.tone !== 'done' && c.progress.tone !== 'closed').length)} />
             <HeroStat label="Your concerns" value={String(concerns.length)} note="all time" />
           </div>
         </section>
@@ -401,7 +376,7 @@ export default function BusinessHome({ hero,
             Thanks — we&rsquo;ve logged it and someone will follow up.
           </p>
         )}
-        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
+        <form onSubmit={submit} onPointerDownCapture={preferConcernForm} onFocusCapture={preferConcernForm} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
           {isAdminPreview && (
             <label style={labelStyle}>
               Project
@@ -430,7 +405,8 @@ export default function BusinessHome({ hero,
               style={{ ...inputStyle, minHeight: 100 }}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Whatever context helps us understand it — no need to be technical."
+              placeholder="Whatever context helps us understand it — no need to be technical. You can press Ctrl+V to paste a screenshot."
+              onPaste={pasteFilesHandler((files) => addFiles(files))}
               required
             />
           </label>
@@ -458,7 +434,7 @@ export default function BusinessHome({ hero,
               addFiles(e.dataTransfer.files);
             }}
           >
-            Attach files or record a voice note (screenshots, documents, videos — any file works)
+            Attach files or record a voice note (screenshots, documents, videos — any file works). Press Ctrl+V to paste a screenshot.
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" style={secondaryButtonStyle} onClick={() => fileInputRef.current?.click()} title="Attach files to this concern">
                 + Add files
@@ -559,14 +535,21 @@ export default function BusinessHome({ hero,
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
                   <strong style={{ color: CLIENT_COLORS.ink }}>{c.name}</strong>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={statusBadgeStyle}>{STATUS_LABELS[c.status as keyof typeof STATUS_LABELS] ?? c.status}</span>
-                    <button type="button" style={editLinkStyle} onClick={() => startEdit(c)} title={`Edit "${c.name}"`}>
-                      Edit
-                    </button>
+                    <span style={{ ...statusBadgeStyle, background: PROGRESS_COLORS[c.progress.tone].bg, color: PROGRESS_COLORS[c.progress.tone].fg }}>{c.progress.label}</span>
+                    {c.editable && (
+                      <button type="button" style={editLinkStyle} onClick={() => startEdit(c)} title={`Edit "${c.name}"`}>
+                        Edit
+                      </button>
+                    )}
                   </div>
                 </div>
                 {c.projectName && <div style={{ fontSize: 11, color: '#94b2c4' }}>{c.projectName}</div>}
                 <p style={{ color: CLIENT_COLORS.muted, fontSize: 13, whiteSpace: 'pre-wrap', margin: '6px 0 4px' }}>{c.description}</p>
+                {c.resolution && (
+                  <p style={{ fontSize: 13, margin: '6px 0 4px', padding: '8px 10px', borderRadius: 8, background: '#F3F4F6', color: CLIENT_COLORS.ink, whiteSpace: 'pre-wrap' }}>
+                    <b>From our team:</b> {c.resolution}
+                  </p>
+                )}
                 {c.attachments.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
                     {c.attachments.map((a) => (

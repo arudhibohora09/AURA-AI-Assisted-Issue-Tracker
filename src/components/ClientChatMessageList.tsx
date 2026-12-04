@@ -1,6 +1,8 @@
 import type { CSSProperties } from 'react';
+import { DateTime } from '@/hooks/useCalendarMode';
 import { useEffect, useRef } from 'react';
-import { splitMentions } from '@/lib/mentions';
+import MessageBody from '@/components/chat/MessageBody';
+import AttachmentView from '@/components/chat/AttachmentView';
 import { CLIENT_COLORS } from '@/lib/theme';
 import type { ClientChatMessage } from '@/lib/clientChat';
 
@@ -29,35 +31,13 @@ export default function ClientChatMessageList({ messages, mentionCandidates, com
         <div key={m.id} style={{ display: 'flex', justifyContent: m.fromClient ? 'flex-end' : 'flex-start', marginBottom: compact ? 10 : 12 }}>
           <div style={m.fromClient ? bubbleMineStyle : bubbleTheirsStyle}>
             {!m.fromClient && <div style={senderNameStyle}>{m.senderName}</div>}
-            {m.body && (
-              <div style={{ whiteSpace: 'pre-wrap', fontSize: compact ? 13 : 14 }}>
-                {splitMentions(m.body, mentionCandidates).map((seg, i) =>
-                  seg.isMention ? (
-                    <span key={i} style={mentionStyle}>
-                      {seg.text}
-                    </span>
-                  ) : (
-                    <span key={i}>{seg.text}</span>
-                  )
-                )}
-              </div>
-            )}
+            {m.body && <MessageBody body={m.body} mentionables={mentionCandidates} fontSize={compact ? 13 : 14} onDark={m.fromClient} />}
             {m.attachments.map((a) => (
               <div key={a.id} style={{ marginTop: 6 }}>
-                {a.kind === 'IMAGE' && (
-                  <a href={a.url} target="_blank" rel="noreferrer">
-                    <img src={a.url} alt={a.filename} style={{ maxWidth: '100%', width: compact ? 160 : 220, height: 'auto', borderRadius: 8, display: 'block' }} />
-                  </a>
-                )}
-                {a.kind === 'VOICE' && <audio controls src={a.url} style={{ height: 32 }} />}
-                {a.kind === 'FILE' && (
-                  <a href={a.url} style={fileCardStyle(m.fromClient)}>
-                    📎 {a.filename} <span style={{ opacity: 0.75 }}>({formatSize(a.sizeBytes)})</span>
-                  </a>
-                )}
+                <AttachmentView attachment={a} width={compact ? 180 : 240} onDark={m.fromClient} />
               </div>
             ))}
-            <div style={timeStyle}>{new Date(m.createdAt).toLocaleString()}</div>
+            <div style={timeStyle}><DateTime value={m.createdAt} /></div>
           </div>
         </div>
       ))}

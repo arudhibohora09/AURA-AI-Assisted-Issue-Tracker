@@ -6,10 +6,12 @@ import { useRouter } from 'next/router';
 import { RiskLevel, TaskPriority, TaskStatus, TaskType } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/auth';
-import { ALL_STATUSES, STATUS_LABELS } from '@/lib/statusFlow';
+import { canManageDevelopment } from '@/lib/devAccess';
+import { ALL_STATUSES, normalizeStages, STATUS_LABELS } from '@/lib/statusFlow';
 import { COLORS } from '@/lib/theme';
 import { formatFileSize, iconForKind, kindForFile } from '@/lib/attachments';
 import AppShell from '@/components/AppShell';
+import { usePasteFiles } from '@/hooks/usePasteFiles';
 import RichTextEditor from '@/components/RichTextEditor';
 import AssigneeDropdown from '@/components/AssigneeDropdown';
 import { TASK_TYPES, TYPE_LABELS, isBugType } from '@/lib/taskTypes';
@@ -21,12 +23,14 @@ type SprintOption = { id: string; name: string };
 
 type Props = {
   currentUser: { name: string; role: string };
-  project: { slug: string; name: string };
+  project: { slug: string; name: string; stages: TaskStatus[] };
   users: UserOption[];
   sprints: SprintOption[];
   initialStatus: TaskStatus;
   initialSprintId: string | null;
   parentTask: { id: string; name: string } | null;
+  /** Lead, project manager or admin: may mark a ticket as an architectural change. */
+  canFlagMajor: boolean;
 };
 
 export const getServerSideProps: GetServerSideProps<Props> = async (context) => {
@@ -51,7 +55,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   const initialStatus: TaskStatus =
     typeof statusParam === 'string' && (ALL_STATUSES as string[]).includes(statusParam)
       ? (statusParam as TaskStatus)
-      : 'BACKLOG';
+      : normalizeStages(project.stages)[0];
 
   const parentTaskIdParam = context.query.parentTaskId;
   let parentTask: { id: string; name: string } | null = null;
@@ -67,20 +71,46 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   return {
     props: {
       currentUser: { name: session.user.name, role: session.user.role },
-      project: { slug: project.slug, name: project.name },
+      project: { slug: project.slug, name: project.name, stages: normalizeStages(project.stages) },
       users: users.map((u) => ({ id: u.id, name: u.name })),
       sprints,
       initialStatus,
       initialSprintId,
       parentTask,
+      canFlagMajor: await canManageDevelopment(session.user, project.id),
     },
   };
+};
+
+const MAX_SCREENSHOTS = 3;
+
+/** Shrinks a screenshot to a JPEG data URL (longest side 1280 px) so the AI request stays small. */
+async function screenshotToDataUrl(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not read the screenshot');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
+
+const KIND_LABELS: Record<string, string> = {
+  DUPLICATE_ENTRIES: 'Duplicate entries',
+  UI_UX: 'UI / UX problem',
+  FUNCTIONAL: 'Something not working',
+  OTHER: 'Other',
 };
 
 const PRIORITIES: TaskPriority[] = ['LOW', 'NORMAL', 'HIGH', 'URGENT'];
 const SEVERITIES: RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 
-export default function NewTicket({ currentUser, project, users, sprints, initialStatus, initialSprintId, parentTask }: Props) {
+export default function NewTicket({ currentUser, project, users, sprints, initialStatus, initialSprintId, parentTask, canFlagMajor }: Props) {
   const router = useRouter();
   const [name, setName] = useState('');
   const [rawDescription, setRawDescription] = useState('');
@@ -88,6 +118,7 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
   const [reportResetKey, setReportResetKey] = useState(0);
   const [priority, setPriority] = useState<TaskPriority | ''>('');
   const [severity, setSeverity] = useState<RiskLevel | ''>('');
+  const [architectural, setArchitectural] = useState(false);
   const [taskType, setTaskType] = useState<TaskType>(initialSprintId ? 'STORY' : 'BUG_FIXES');
   const isBug = isBugType(taskType);
   const [duplicates, setDuplicates] = useState<DuplicateMatch[]>([]);
@@ -127,10 +158,20 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
   const [assigneeIds, setAssigneeIds] = useState<string[]>([]);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [generating, setGenerating] = useState(false);
+  const [generatingSeconds, setGeneratingSeconds] = useState(0);
+  useEffect(() => {
+    if (!generating) return;
+    setGeneratingSeconds(0);
+    const t = setInterval(() => setGeneratingSeconds((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [generating]);
+  const [seen, setSeen] = useState<{ kind: string; whatIsShown: string; findings: string[] } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdTaskId, setCreatedTaskId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const screenshotInputRef = useRef<HTMLInputElement>(null);
+  const screenshots = pendingFiles.filter((f) => kindForFile(f) === 'image');
 
   function addFiles(fileList: FileList | null) {
     if (!fileList) return;
@@ -145,18 +186,26 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
     setPendingFiles((prev) => prev.filter((_, i) => i !== index));
   }
 
+  // Ctrl+V anywhere on this page attaches a pasted screenshot (or a copied file) as proof; the AI reads screenshots on Generate.
+  usePasteFiles((files) => setPendingFiles((prev) => [...prev, ...files]));
+
   async function generateReport() {
-    if (!rawDescription.trim()) {
-      setError('Enter the steps to reproduce first.');
+    if (!rawDescription.trim() && screenshots.length === 0) {
+      setError('Enter the steps to reproduce, describe the problem, or attach a screenshot first.');
       return;
     }
     setGenerating(true);
     setError(null);
+    setSeen(null);
     try {
+      let images: string[] = [];
+      if (screenshots.length > 0) {
+        images = await Promise.all(screenshots.slice(0, MAX_SCREENSHOTS).map(screenshotToDataUrl));
+      }
       const res = await fetch('/api/ai/generate-report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: name, stepsToReproduce: rawDescription, taskType }),
+        body: JSON.stringify({ title: name, stepsToReproduce: rawDescription, taskType, images: images.length ? images : undefined }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -168,6 +217,11 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
       setReportResetKey((k) => k + 1);
       setPriority(data.priority);
       setSeverity(data.severity);
+      if (images.length > 0) {
+        setSeen({ kind: data.issueKind ?? 'OTHER', whatIsShown: data.whatIsShown ?? '', findings: Array.isArray(data.findings) ? data.findings : [] });
+        // With only a screenshot there are no steps yet: keep what the AI saw there, so the ticket has its source.
+        if (!rawDescription.trim() && data.whatIsShown) setRawDescription(`From the screenshot: ${data.whatIsShown}`);
+      }
     } catch {
       setError('Network error');
     } finally {
@@ -236,6 +290,7 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
           assigneeIds,
           parentTaskId: parentTask?.id,
           sprintId: sprintId || undefined,
+          architecturalChange: architectural || undefined,
         }),
       });
       const data = await res.json();
@@ -310,7 +365,7 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
             style={{ ...inputStyle, minHeight: 90 }}
             value={rawDescription}
             onChange={(e) => setRawDescription(e.target.value)}
-            placeholder={isBug ? "List reproducible steps and the report will be generated once you click 'Generate' below." : 'What needs to be built or changed, and why?'}
+            placeholder={isBug ? "List reproducible steps, describe the problem, or press Ctrl+V to paste a screenshot, then click 'Generate' below." : 'What needs to be built or changed, and why?'}
             required
           />
         </label>
@@ -337,11 +392,38 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
           </div>
         )}
 
-        {isBug && <div>
-          <button type="button" style={secondaryButtonStyle} disabled={generating} onClick={generateReport} title="Generate a report from the steps to reproduce">
-            {generating ? 'Generating…' : 'Generate'}
-          </button>
-        </div>}
+        {isBug && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <button type="button" style={secondaryButtonStyle} disabled={generating} onClick={generateReport} title="Generate a report from the steps, the description and any screenshots">
+                {generating ? `${screenshots.length > 0 ? 'Reading screenshot…' : 'Generating…'} ${generatingSeconds}s` : 'Generate'}
+              </button>
+              <button type="button" style={secondaryButtonStyle} disabled={generating || screenshots.length >= MAX_SCREENSHOTS} onClick={() => screenshotInputRef.current?.click()} title="Attach a screenshot for the AI to read">
+                + Screenshot
+              </button>
+              <input ref={screenshotInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={(e) => { addFiles(e.target.files); }} />
+              <span style={{ fontSize: 12, color: '#888' }}>
+                {screenshots.length > 0
+                  ? `${screenshots.length} screenshot${screenshots.length === 1 ? '' : 's'} will be read by the AI${generating ? '. This can take a minute.' : '.'}`
+                  : 'Press Ctrl+V anywhere on this page to paste a screenshot.'}
+              </span>
+            </div>
+            {seen && (
+              <div style={seenBoxStyle} role="status">
+                <strong style={{ fontSize: 13 }}>What the AI saw in the screenshot: {KIND_LABELS[seen.kind] ?? seen.kind}</strong>
+                {seen.whatIsShown && <p style={{ margin: '4px 0 0', fontSize: 13 }}>{seen.whatIsShown}</p>}
+                {seen.findings.length > 0 && (
+                  <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 13 }}>
+                    {seen.findings.map((f, i) => (
+                      <li key={i}>{f}</li>
+                    ))}
+                  </ul>
+                )}
+                <p style={{ margin: '6px 0 0', fontSize: 12, color: '#666' }}>Check this against the screenshot. The AI can be wrong, and you can edit the report below.</p>
+              </div>
+            )}
+          </div>
+        )}
 
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           <label style={{ ...labelStyle, flex: 1, minWidth: 120 }}>
@@ -399,7 +481,7 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
               required
               title="Choose which column this ticket starts in"
             >
-              {ALL_STATUSES.map((s) => (
+              {project.stages.map((s) => (
                 <option key={s} value={s}>
                   {STATUS_LABELS[s]}
                 </option>
@@ -422,7 +504,7 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
         </div>
 
         <label style={labelStyle}>
-          Description (editable — AI fills this in from your steps to reproduce) *
+          Description{isBug ? ' (editable — AI fills this in from your steps to reproduce)' : ''} *
           <RichTextEditor
             initialValue={report}
             resetKey={reportResetKey}
@@ -436,6 +518,16 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
           Assignees *
           <AssigneeDropdown users={users} selectedIds={assigneeIds} onChange={setAssigneeIds} />
         </label>
+
+        {canFlagMajor && !parentTask && (
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, color: COLORS.ink }}>
+            <input type="checkbox" checked={architectural} onChange={(e) => setArchitectural(e.target.checked)} style={{ marginTop: 3 }} />
+            <span>
+              <b>Architectural change</b>
+              <span style={{ display: 'block', fontSize: 12, color: '#888' }}>A structural shift. The release that contains this ticket raises the first version number (X).</span>
+            </span>
+          </label>
+        )}
 
         <div style={labelStyle}>
           Proof / attachments — images, PDFs, video, audio, or any other file
@@ -529,6 +621,7 @@ const duplicateBoxStyle: CSSProperties = {
   border: '1px solid #F59E0B',
 };
 
+const seenBoxStyle: CSSProperties = { background: '#F2F0FF', border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: '10px 12px', color: COLORS.ink };
 const dismissLinkStyle: CSSProperties = {
   border: 'none',
   background: 'none',

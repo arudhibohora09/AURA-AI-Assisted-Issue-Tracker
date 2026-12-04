@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { COLORS } from '@/lib/theme';
 
 type Props = {
@@ -26,7 +26,13 @@ export function initialsOf(name: string): string {
 /** A profile photo, falling back to initials when there is none or it fails to load. */
 export default function Avatar({ name, src, size = 34, square = false, style }: Props) {
   const [failed, setFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
   useEffect(() => setFailed(false), [src]);
+  // On a full page load the image can fail before React attaches onError, so check once mounted.
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth === 0) setFailed(true);
+  }, [src]);
 
   const base: CSSProperties = {
     width: size,
@@ -47,7 +53,7 @@ export default function Avatar({ name, src, size = 34, square = false, style }: 
 
   if (src && !failed) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={src} alt={name} onError={() => setFailed(true)} style={{ ...base, objectFit: 'cover' }} />;
+    return <img ref={imgRef} src={src} alt={name} onError={() => setFailed(true)} style={{ ...base, objectFit: 'cover' }} />;
   }
   return (
     <span style={base} aria-label={name}>

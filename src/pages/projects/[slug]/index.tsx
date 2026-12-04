@@ -6,8 +6,11 @@ import { useRouter } from 'next/router';
 import { DeployTarget, TaskStatus, TaskType } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/auth';
-import { ALL_STATUSES, BOARD_COLUMNS, STATUS_ACCENTS, STATUS_LABELS } from '@/lib/statusFlow';
+import { normalizeStages, BOARD_COLUMNS, STATUS_ACCENTS, STATUS_LABELS } from '@/lib/statusFlow';
 import { getActivePresence } from '@/lib/presence';
+import { taskKey } from '@/lib/devKeys';
+import { latestVersion } from '@/lib/releases';
+import { PriorityFlag, priorityEdge } from '@/components/PriorityFlag';
 import { COLORS } from '@/lib/theme';
 import { rowNavProps } from '@/hooks/useRowNav';
 import AppShell from '@/components/AppShell';
@@ -62,7 +65,7 @@ type AssigneeStat = {
 
 type Props = {
   currentUser: { id: string; name: string; role: string };
-  project: { id: string; name: string; slug: string; clientName: string };
+  project: { id: string; name: string; slug: string; clientName: string; stages: TaskStatus[]; keyPrefix: string | null; version: string | null };
   allProjects: { name: string; slug: string }[];
   tasks: TaskCard[];
   analytics: ProjectAnalytics;
@@ -86,6 +89,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
     where: {
       projectId: project.id,
       parentTaskId: null,
+      // Client issues forwarded by business development are worked on the Client page, not on this board.
+      clientConcern: { is: null },
       ...(q
         ? { OR: [{ name: { contains: q, mode: 'insensitive' } }, { description: { contains: q, mode: 'insensitive' } }] }
         : {}),
@@ -138,7 +143,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   return {
     props: {
       currentUser: { id: session.user.id, name: session.user.name, role: session.user.role },
-      project: { id: project.id, name: project.name, slug: project.slug, clientName: project.clientName },
+      project: { id: project.id, name: project.name, slug: project.slug, clientName: project.clientName, stages: normalizeStages(project.stages), keyPrefix: project.keyPrefix, version: await latestVersion(project.id) },
       allProjects,
       searchQuery: q,
       analytics: { total, completed, reverted, inProgress },
@@ -203,6 +208,14 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
   const [assigneePickerOpen, setAssigneePickerOpen] = useState(false);
   const [sortOrder, setSortOrder] = useState<SortOrder>('created-desc');
 
+  // Recomputed from the live board so the numbers follow every card move without a reload.
+  const liveAnalytics = {
+    total: tasks.length,
+    completed: tasks.filter((t) => t.status === 'COMPLETED').length,
+    reverted: tasks.filter((t) => t.status === 'REVERTED').length,
+    inProgress: tasks.filter((t) => t.status !== 'COMPLETED' && t.status !== 'REVERTED').length,
+  };
+
   useProjectPresenceSocket(project.slug, (event) => {
     setTasks((prev) => prev.map((t) => (t.id === event.taskId ? { ...t, presence: event.holder } : t)));
   });
@@ -265,8 +278,10 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
     }
   }
 
+  // Only the stages chosen for this project, plus any status that still holds tickets.
+  const columns = BOARD_COLUMNS.filter((s) => project.stages.includes(s) || tasks.some((t) => t.status === s));
   const byStatus = new Map<TaskStatus, TaskCard[]>();
-  for (const status of BOARD_COLUMNS) byStatus.set(status, []);
+  for (const status of columns) byStatus.set(status, []);
   for (const task of visibleTasks) byStatus.get(task.status)?.push(task);
 
   return (
@@ -276,21 +291,28 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
           <Link href="/projects" style={{ color: COLORS.primaryDark, fontSize: 13 }} title="Back to all projects">
             ← All projects
           </Link>
-          <h1 style={{ margin: '4px 0 0', color: COLORS.ink }}>{project.name}</h1>
+          <h1 style={{ margin: '4px 0 0', color: COLORS.ink }}>
+            {project.name}
+            {project.version && (
+              <Link href={`/projects/${project.slug}/development`} style={{ marginLeft: 12, fontSize: 14, fontWeight: 600, color: COLORS.primaryDark, textDecoration: 'none' }} title="Latest release. Open the release history.">
+                v{project.version}
+              </Link>
+            )}
+          </h1>
           <p style={{ color: '#666', margin: 0 }}>{project.clientName}</p>
         </div>
         <div style={{ display: 'flex', gap: 8, position: 'relative' }}>
-          <Link href={`/projects/${project.slug}/sprints`} style={buttonLinkStyle} title="Plan and run sprints">
-            Sprints
+          <Link href={`/projects/${project.slug}/development`} style={buttonLinkStyle} title="Connect GitHub: ticket keys, environments and automation">
+            Development
           </Link>
-          <Link href={`/projects/${project.slug}/bugs`} style={buttonLinkStyle} title="Bug list, tracked separately from sprint planning">
-            Bugs
+          <Link href={`/projects/${project.slug}/client-issues`} style={buttonLinkStyle} title="Issues the business development team forwarded from the client">
+            Client
+          </Link>
+          <Link href={`/projects/${project.slug}/files`} style={buttonLinkStyle} title="Project documents and every file shared in its conversations">
+            Files
           </Link>
           <Link href={`/projects/${project.slug}/team`} style={buttonLinkStyle} title="View this project's team">
             Team
-          </Link>
-          <Link href={`/projects/${project.slug}/clients`} style={buttonLinkStyle} title="View client messages">
-            Clients
           </Link>
           <button type="button" style={buttonLinkStyle} onClick={() => setExportOpen((o) => !o)} title="Export project tickets to Excel">
             Export to Excel ▾
@@ -329,10 +351,10 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
       </div>
 
       <div style={analyticsStripStyle}>
-        <AnalyticsStat label="Total" value={analytics.total} />
-        <AnalyticsStat label="Success" value={analytics.completed} color={COLORS.mintText} />
-        <AnalyticsStat label="Failure" value={analytics.reverted} color={analytics.reverted > 0 ? COLORS.danger : undefined} />
-        <AnalyticsStat label="In Progress" value={analytics.inProgress} />
+        <AnalyticsStat label="Total" value={liveAnalytics.total} />
+        <AnalyticsStat label="Success" value={liveAnalytics.completed} color={COLORS.mintText} />
+        <AnalyticsStat label="Failure" value={liveAnalytics.reverted} color={liveAnalytics.reverted > 0 ? COLORS.danger : undefined} />
+        <AnalyticsStat label="In Progress" value={liveAnalytics.inProgress} />
       </div>
 
       <div style={toolbarStyle}>
@@ -430,7 +452,7 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
       )}
 
       <div className="styled-scroll" style={{ display: 'flex', gap: 14, overflowX: 'auto', marginTop: 20, paddingBottom: 12 }}>
-        {BOARD_COLUMNS.map((status) => {
+        {columns.map((status) => {
           const columnTasks = byStatus.get(status) ?? [];
           return (
             <div
@@ -487,10 +509,11 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
                     }}
                     onDragEnd={() => setDraggingId(null)}
                     {...rowNavProps(router, `/projects/${project.slug}/tasks/${task.id}`)}
-                    style={{ ...cardStyle, opacity: draggingId === task.id ? 0.4 : 1 }}
+                    style={{ ...cardStyle, ...priorityEdge(task.priority), position: 'relative', opacity: draggingId === task.id ? 0.4 : 1 }}
                   >
-                    <Link href={`/projects/${project.slug}/tasks/${task.id}`} style={cardTitleStyle} title={`View ticket: ${task.name}`}>
-                      <span style={{ color: '#aaa', fontWeight: 400 }}>#{task.number}</span> {task.name}
+                    <PriorityFlag priority={task.priority} style={{ position: 'absolute', top: 8, right: 8 }} />
+                    <Link href={`/projects/${project.slug}/tasks/${task.id}`} style={{ ...cardTitleStyle, paddingRight: 22 }} title={`View ticket: ${task.name}`}>
+                      <span style={{ color: '#aaa', fontWeight: 400 }}>{taskKey(project.keyPrefix, task.number)}</span> {task.name}
                     </Link>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
                       <span style={{ ...typeTagStyle, background: TYPE_COLORS[task.taskType] }}>
@@ -503,7 +526,7 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
                       )}
                       {task.isHalted && <span style={haltedTagStyle}>Halted</span>}
                     </div>
-                    {task.presence && (
+                    {task.presence && task.presence.userId !== currentUser.id && (
                       <div style={presenceTagStyle} title={`Opened by ${task.presence.userName}`}>
                         👀 {task.presence.userName}
                       </div>
@@ -535,7 +558,7 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
                       style={moveSelectStyle}
                       title={`Move "${task.name}" to a different status`}
                     >
-                      {ALL_STATUSES.map((s) => (
+                      {columns.map((s) => (
                         <option key={s} value={s}>
                           {s === task.status ? STATUS_LABELS[s] : `Move to: ${STATUS_LABELS[s]}`}
                         </option>

@@ -1,3 +1,4 @@
+import type { UploadKind } from '@/lib/chatFiles';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClientChatMessage } from '@/lib/clientChat';
 
@@ -57,7 +58,7 @@ export function useClientChat(initialMessages: ClientChatMessage[], onIncoming?:
     }
   }
 
-  async function sendAttachment(kind: 'image' | 'file' | 'voice', file: File | Blob, filename: string, caption?: string) {
+  async function sendAttachment(kind: UploadKind, file: File | Blob, filename: string, caption?: string) {
     setSending(true);
     setError(null);
     try {

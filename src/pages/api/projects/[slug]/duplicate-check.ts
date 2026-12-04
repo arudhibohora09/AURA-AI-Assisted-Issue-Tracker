@@ -42,7 +42,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (query.title.length < 6 && query.body.length < 20) return res.status(200).json({ matches: [] });
 
   const tasks = await prisma.task.findMany({
-    where: { projectId: project.id, parentTaskId: null, taskType: { in: ['BUG_FIXES', 'CLIENT_CONCERN', 'ISSUE'] } },
+    where: { projectId: project.id, parentTaskId: null, taskType: { in: ['BUG_FIXES', 'CLIENT_CONCERN', 'ISSUE'] }, clientConcern: { is: null } },
     orderBy: { createdAt: 'desc' },
     take: CANDIDATE_POOL,
     select: { id: true, number: true, name: true, status: true, description: true },

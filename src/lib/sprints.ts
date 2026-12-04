@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma';
+import { sprintDoneStatuses } from '@/lib/statusFlow';
 
 export { getSprintDeadlineStatus, type SprintDeadlineStatus } from '@/lib/sprintStatus';
 
@@ -32,9 +33,10 @@ export type SprintRow = {
   progress: SprintProgress;
 };
 
-export function summarizeTasks(tasks: { status: string; storyPoints?: number | null }[]): SprintProgress {
+export function summarizeTasks(tasks: { status: string; storyPoints?: number | null }[], endStage?: string): SprintProgress {
+  const doneSet = new Set<string>(sprintDoneStatuses(endStage));
   const total = tasks.length;
-  const completed = tasks.filter((t) => t.status === 'COMPLETED').length;
+  const completed = tasks.filter((t) => doneSet.has(t.status)).length;
   const reverted = tasks.filter((t) => t.status === 'REVERTED').length;
   return {
     total,
@@ -43,7 +45,7 @@ export function summarizeTasks(tasks: { status: string; storyPoints?: number | n
     inProgress: total - completed - reverted,
     percentComplete: total > 0 ? Math.round((completed / total) * 100) : 0,
     totalPoints: tasks.reduce((sum, t) => sum + (t.storyPoints ?? 0), 0),
-    completedPoints: tasks.filter((t) => t.status === 'COMPLETED').reduce((sum, t) => sum + (t.storyPoints ?? 0), 0),
+    completedPoints: tasks.filter((t) => doneSet.has(t.status)).reduce((sum, t) => sum + (t.storyPoints ?? 0), 0),
   };
 }
 
@@ -65,6 +67,6 @@ export async function getProjectSprints(projectId: string): Promise<SprintRow[]>
     startDate: s.startDate.toISOString(),
     endDate: s.endDate.toISOString(),
     createdByName: s.createdBy.name,
-    progress: summarizeTasks(s.tasks),
+    progress: summarizeTasks(s.tasks, s.endStage),
   }));
 }

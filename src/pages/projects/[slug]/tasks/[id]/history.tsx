@@ -1,4 +1,5 @@
 import type { GetServerSideProps } from 'next';
+import { DateTime } from '@/hooks/useCalendarMode';
 import type { CSSProperties } from 'react';
 import Link from 'next/link';
 import { TaskStatus } from '@prisma/client';
@@ -91,7 +92,7 @@ export default function TaskStatusHistory({ currentUser, project, task, history 
                   <StatusDot status={h.toStatus} bold />
                 </div>
                 <div style={{ color: '#888', marginTop: 3 }}>
-                  {h.changedByName} · {new Date(h.changedAt).toLocaleString()}
+                  {h.changedByName} · <DateTime value={h.changedAt} />
                 </div>
                 {h.note && <div style={{ color: '#555', marginTop: 3 }}>{h.note}</div>}
               </div>

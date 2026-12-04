@@ -70,11 +70,11 @@ export default function Login() {
         </div>
         {error && <p style={{ color: COLORS.danger, background: COLORS.dangerBg, padding: '8px 12px', borderRadius: 8, fontSize: 13 }}>{error}</p>}
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <label style={labelStyle}>Username</label>
-          <input style={inputStyle} placeholder="Your username" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
-          <label style={{ ...labelStyle, marginTop: 10 }}>Password</label>
+          <label htmlFor="login-username" style={labelStyle}>Username</label>
+          <input id="login-username" name="username" autoComplete="username" style={inputStyle} placeholder="Your username" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
+          <label htmlFor="login-password" style={{ ...labelStyle, marginTop: 10 }}>Password</label>
           <div style={{ position: 'relative' }}>
-            <input style={{ ...inputStyle, width: '100%', paddingRight: 64 }} type={showPassword ? 'text' : 'password'} placeholder="Your password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            <input id="login-password" name="password" autoComplete="current-password" style={{ ...inputStyle, width: '100%', paddingRight: 64 }} type={showPassword ? 'text' : 'password'} placeholder="Your password" value={password} onChange={(e) => setPassword(e.target.value)} />
             <button type="button" onClick={() => setShowPassword((v) => !v)} style={showStyle} aria-label={showPassword ? 'Hide password' : 'Show password'}>
               {showPassword ? 'Hide' : 'Show'}
             </button>

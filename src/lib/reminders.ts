@@ -77,6 +77,25 @@ export async function ensureReminders(user: User, now: Date = new Date()): Promi
     }
   }
 
+  const meetings = await prisma.projectMeeting.findMany({
+    where: { startsAt: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) }, project: { members: { some: { userId: user.id } } } },
+    select: { id: true, title: true, startsAt: true, project: { select: { slug: true, name: true } } },
+  });
+  for (const meeting of meetings) {
+    const phase = reminderPhase(meeting.startsAt, leadDays, now);
+    if (!phase) continue;
+    const time = meeting.startsAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    const what = `"${meeting.title}" (${meeting.project.name})`;
+    const when = `${meeting.startsAt.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}, ${time}`;
+    rows.push({
+      userId: user.id,
+      type: 'REMINDER',
+      message: phase.kind === 'today' ? `Meeting ${what} is today (${when}).` : `Meeting ${what} is in ${phase.days} day${phase.days === 1 ? '' : 's'} (${when}).`,
+      link: `/projects/${meeting.project.slug}`,
+      dedupeKey: `meeting:${meeting.id}:${phase.kind === 'today' ? 'today' : `lead:${leadDays}`}:${meeting.startsAt.toISOString()}`,
+    });
+  }
+
   if (settings.remindTicketDue) {
     const tickets = await prisma.task.findMany({
       where: { assignees: { some: { userId: user.id } }, status: { not: 'COMPLETED' }, deadline: { not: null }, parentTaskId: null },

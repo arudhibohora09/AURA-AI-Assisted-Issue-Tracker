@@ -1,8 +1,7 @@
 import type { GetServerSideProps } from 'next';
-import type { CSSProperties, FormEvent } from 'react';
+import type { CSSProperties } from 'react';
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/router';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/auth';
 import { canManageSprints, getProjectSprints, type SprintRow } from '@/lib/sprints';
@@ -10,7 +9,6 @@ import { getSprintDeadlineStatus } from '@/lib/sprintStatus';
 import { COLORS } from '@/lib/theme';
 import AppShell from '@/components/AppShell';
 import { useFormatDate } from '@/hooks/useCalendarMode';
-import DateInput from '@/components/DateInput';
 
 type Props = {
   currentUser: { name: string; role: string };
@@ -61,42 +59,9 @@ function deadlineLabel(status: string, daysRemaining: number): string {
 
 export default function ProjectSprints({ currentUser, project, sprints: initialSprints, canManage }: Props) {
   const fmt = useFormatDate();
-  const router = useRouter();
   const [sprints, setSprints] = useState(initialSprints);
-  const [showForm, setShowForm] = useState(false);
-  const [name, setName] = useState('');
-  const [goal, setGoal] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [devDate, setDevDate] = useState('');
-  const [qaDate, setQaDate] = useState('');
-  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-
-  async function createSprint(e: FormEvent) {
-    e.preventDefault();
-    if (!name.trim() || !startDate || !endDate) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/projects/${project.slug}/sprints`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), goal: goal.trim() || undefined, startDate, endDate, devSubmissionDate: devDate || undefined, qaHandoverDate: qaDate || undefined }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Failed to create sprint');
-        return;
-      }
-      router.push(`/projects/${project.slug}/sprints/${data.id}`);
-    } catch {
-      setError('Network error');
-    } finally {
-      setCreating(false);
-    }
-  }
 
   async function deleteSprint(sprint: SprintRow) {
     if (!window.confirm(`Delete "${sprint.name}"? Its tasks stay on the board, just unlinked from this sprint.`)) return;
@@ -122,9 +87,9 @@ export default function ProjectSprints({ currentUser, project, sprints: initialS
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 8 }}>
         <h1 style={{ color: COLORS.ink, marginTop: 4 }}>Sprints</h1>
         {canManage && (
-          <button style={primaryButtonStyle} onClick={() => setShowForm((s) => !s)} title={showForm ? 'Cancel new sprint' : 'Plan a new sprint'}>
-            {showForm ? 'Cancel' : '+ New Sprint'}
-          </button>
+          <Link href={`/projects/${project.slug}/sprints/new`} style={{ ...primaryButtonStyle, textDecoration: 'none' }} title="Plan a new sprint">
+            + New Sprint
+          </Link>
         )}
       </div>
       <p style={{ color: '#888', fontSize: 13, marginTop: -8 }}>
@@ -133,47 +98,6 @@ export default function ProjectSprints({ currentUser, project, sprints: initialS
 
       {error && (
         <p style={{ color: COLORS.danger, background: COLORS.dangerBg, padding: '8px 12px', borderRadius: 4 }}>{error}</p>
-      )}
-
-      {showForm && (
-        <form onSubmit={createSprint} style={formStyle}>
-          <label style={labelStyle}>
-            Sprint name *
-            <input style={inputStyle} value={name} onChange={(e) => setName(e.target.value)} placeholder="Sprint 1" required />
-          </label>
-          <label style={labelStyle}>
-            Goal (optional)
-            <input style={inputStyle} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What this sprint is for" />
-          </label>
-          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-            <label style={{ ...labelStyle, flex: '1 1 200px' }}>
-              Start date *
-              <DateInput style={inputStyle} value={startDate} onChange={setStartDate} required />
-            </label>
-            <label style={{ ...labelStyle, flex: '1 1 200px' }}>
-              Final release date *
-              <DateInput style={inputStyle} value={endDate} onChange={setEndDate} required />
-            </label>
-          </div>
-          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-            <label style={{ ...labelStyle, flex: '1 1 200px' }}>
-              Developer submission to QA *
-              <DateInput style={inputStyle} value={devDate} onChange={setDevDate} required />
-            </label>
-            <label style={{ ...labelStyle, flex: '1 1 200px' }}>
-              QA handover to department *
-              <DateInput style={inputStyle} value={qaDate} onChange={setQaDate} required />
-            </label>
-          </div>
-          <p style={{ fontSize: 12, color: '#888', margin: 0 }}>
-            Developers hand over to QA, QA hands over to the department, and the sprint is released on the final date, which stays fixed once the sprint starts. Everyone concerned is alerted 5 days and 3 days before each date.
-          </p>
-          <div>
-            <button type="submit" style={primaryButtonStyle} disabled={creating} title="Create this sprint">
-              {creating ? 'Creating…' : 'Create sprint'}
-            </button>
-          </div>
-        </form>
       )}
 
       <div style={gridStyle}>
@@ -201,7 +125,7 @@ export default function ProjectSprints({ currentUser, project, sprints: initialS
                   </span>
                 ) : (
                   <span style={{ ...deadlineBadgeStyle, color: sprint.status === 'COMPLETED' ? COLORS.mintText : '#666', background: sprint.status === 'COMPLETED' ? COLORS.mintTint : '#f2f1ed' }}>
-                    {sprint.status === 'COMPLETED' ? 'Completed' : 'Planned'}
+                    {sprint.status === 'COMPLETED' ? 'Completed' : status !== 'not-started' ? 'Planned · start overdue' : 'Planned'}
                   </span>
                 )}
               </div>
@@ -233,7 +157,7 @@ export default function ProjectSprints({ currentUser, project, sprints: initialS
             </div>
           );
         })}
-        {sprints.length === 0 && !showForm && (
+        {sprints.length === 0 && (
           <p style={{ color: '#aaa', fontSize: 13 }}>No sprints planned yet{canManage ? ' — start one above.' : '.'}</p>
         )}
       </div>
@@ -250,21 +174,6 @@ const primaryButtonStyle: CSSProperties = {
   cursor: 'pointer',
   fontSize: 13,
 };
-
-const formStyle: CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 12,
-  marginTop: 16,
-  padding: 16,
-  background: '#fff',
-  border: `1px solid ${COLORS.border}`,
-  borderRadius: 8,
-  maxWidth: 480,
-};
-
-const labelStyle: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13, color: '#444' };
-const inputStyle: CSSProperties = { padding: '8px 10px', borderRadius: 6, border: `1px solid ${COLORS.border}`, font: 'inherit' };
 
 const gridStyle: CSSProperties = {
   display: 'grid',

@@ -5,6 +5,7 @@ import { getCurrentUser, isStaff } from '@/lib/auth';
 import { REMINDER_LEAD_OPTIONS } from '@/lib/sprintMilestones';
 import { getWorkspaceSettings } from '@/lib/workspaceSettings';
 import { EMAIL_RE, passwordProblem } from '@/lib/passwordRules';
+import { profileFor } from '@/lib/profileData';
 
 
 /**
@@ -28,7 +29,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (req.method === 'GET') {
     return res.status(200).json({
       workspace: await getWorkspaceSettings(),
-      profile: { name: user.name, username: user.email, email: user.contactEmail ?? '' },
+      profile: profileFor(user),
     });
   }
 
@@ -71,8 +72,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const taken = await prisma.user.findUnique({ where: { email: username } });
       if (taken) return res.status(409).json({ error: 'That username is already taken' });
     }
-    const updated = await prisma.user.update({ where: { id: user.id }, data: { name, email: username, contactEmail: email || null } });
-    return res.status(200).json({ profile: { name: updated.name, username: updated.email, email: updated.contactEmail ?? '' } });
+    const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) || null : null);
+    const days: unknown = profile.workingDays;
+    if (!Array.isArray(days) || !days.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)) return res.status(400).json({ error: 'Working days must be days of the week' });
+    const workingDays = [...new Set(days as number[])].sort((a, b) => a - b);
+    if (workingDays.length === 0) return res.status(400).json({ error: 'Pick at least one working day' });
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        name,
+        email: username,
+        contactEmail: email || null,
+        jobTitle: text(profile.jobTitle, 100),
+        companyName: text(profile.companyName, 150),
+        companyAddress: text(profile.companyAddress, 250),
+        companyPhone: text(profile.companyPhone, 40),
+        workingDays,
+      },
+    });
+    return res.status(200).json({ profile: profileFor(updated) });
   }
 
   if (password) {

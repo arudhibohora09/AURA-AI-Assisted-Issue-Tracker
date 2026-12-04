@@ -1,4 +1,5 @@
 import type { GetServerSideProps } from 'next';
+import { useState } from 'react';
 import { requireUser } from '@/lib/auth';
 import SiteLayout, { DEMO_HREF } from '@/components/SiteLayout';
 import s from '@/styles/landing.module.css';
@@ -19,6 +20,31 @@ const TAG: Record<string, { bg: string; fg: string }> = {
   'Change Request': { bg: '#FCE7F3', fg: '#BE185D' },
   Improvement: { bg: '#CCFBF1', fg: '#0F766E' },
 };
+
+function DateSwitchDemo() {
+  const [mode, setMode] = useState<'AD' | 'BS'>('AD');
+  const btn = (m: 'AD' | 'BS') => (
+    <button
+      type="button"
+      aria-pressed={mode === m}
+      onClick={() => setMode(m)}
+      className={mode === m ? s.toggleOn : undefined}
+      style={{ padding: '4px 10px', fontWeight: 700, fontSize: 11, border: 0, cursor: 'pointer', background: mode === m ? undefined : 'transparent', color: mode === m ? undefined : 'inherit', font: 'inherit' }}
+    >
+      {m}
+    </button>
+  );
+  return (
+    <>
+      <div className={s.toggle} role="group" aria-label="Calendar" style={{ alignSelf: 'flex-start' }}>
+        {btn('AD')}
+        {btn('BS')}
+      </div>
+      <div className={s.bigDate}>{mode === 'AD' ? '1 Oct 2026' : '15 Aswin 2083'}</div>
+      <div style={{ color: '#8a87a6' }}>Try the switch: every date follows it.</div>
+    </>
+  );
+}
 
 function Tag({ name }: { name: string }) {
   const t = TAG[name];
@@ -120,28 +146,6 @@ function BoardMock() {
   );
 }
 
-function BurndownMock() {
-  // Remaining points per day against a straight ideal line; purely illustrative.
-  const actual = [60, 60, 56, 56, 50, 47, 47, 42, 40, 36, 34, 31];
-  const x = (i: number, n: number) => 30 + (i / (n - 1)) * 330;
-  const y = (v: number) => 20 + (1 - v / 60) * 110;
-  const pts = actual.map((v, i) => `${x(i, 14)},${y(v)}`).join(' ');
-  const ideal = `${x(0, 14)},${y(60)} ${x(13, 14)},${y(0)}`;
-  return (
-    <svg viewBox="0 0 380 160" style={{ width: '100%', height: 'auto' }} role="img" aria-label="Example burndown chart">
-      <line x1="30" y1="130" x2="360" y2="130" stroke="#2e2a52" />
-      <line x1="30" y1="20" x2="30" y2="130" stroke="#2e2a52" />
-      <text x="24" y="24" fontSize="9" fill="#9d93ff" textAnchor="end">60</text>
-      <text x="24" y="76" fontSize="9" fill="#9d93ff" textAnchor="end">30</text>
-      <text x="24" y="132" fontSize="9" fill="#9d93ff" textAnchor="end">0</text>
-      <text x="30" y="150" fontSize="9" fill="#9d93ff">Day 1</text>
-      <text x="360" y="150" fontSize="9" fill="#9d93ff" textAnchor="end">Day 14</text>
-      <polyline points={ideal} fill="none" stroke="#6c68a0" strokeWidth="1.5" strokeDasharray="4 4" />
-      <polyline points={pts} fill="none" stroke="#3ddc97" strokeWidth="2.5" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
 export default function Landing({ signedIn }: Props) {
   return (
     <SiteLayout
@@ -185,7 +189,7 @@ export default function Landing({ signedIn }: Props) {
             <p className={s.lead}>The work, the people and the dates stay together, from the first backlog idea to the client signing off.</p>
 
             <div className={s.grid3}>
-              <article className={s.fcard}>
+              <article className={s.fcard} id="board">
                 <div className={s.visual}>
                   <div>
                     {['Backlog', 'Task Breakdown', 'Todo'].map((n) => <span key={n} className={s.stage}>{n}</span>)}
@@ -197,7 +201,7 @@ export default function Landing({ signedIn }: Props) {
                 </div>
                 <h3>A board that matches how you ship</h3>
                 <p>Ten stages from Backlog to Completed, a Reverted lane for work that bounces back, and a nudge when someone already has a ticket open.</p>
-                <a href="#features">Explore the board →</a>
+                <a href="/login">Explore the board →</a>
               </article>
 
               <article className={s.fcard}>
@@ -224,12 +228,7 @@ export default function Landing({ signedIn }: Props) {
 
               <article className={s.fcard}>
                 <div className={s.visual}>
-                  <div className={s.toggle} style={{ alignSelf: 'flex-start' }}>
-                    <b className={s.toggleOn}>AD</b>
-                    <b>BS</b>
-                  </div>
-                  <div className={s.bigDate}>15 Aswin 2083</div>
-                  <div style={{ color: '#8a87a6' }}>Try the switch: every date follows it.</div>
+                  <DateSwitchDemo />
                 </div>
                 <h3>AD | BS, your call</h3>
                 <p>Show and pick dates in Bikram Sambat with Baisakh-to-Chaitra dropdowns. Everything is still stored safely in AD.</p>
@@ -269,8 +268,8 @@ export default function Landing({ signedIn }: Props) {
               <p className={s.lead} style={{ color: '#c9c5ee' }}>Work moves along a chain: developers submit to QA, QA hands over to the department, then the sprint ends. aura keeps every link of that chain on time.</p>
               <ul className={s.ticks}>
                 <li>Three deadlines, checked to be in order and inside the sprint</li>
-                <li>Reminders 1, 2, 3, 5 or 7 days before, each person’s choice</li>
-                <li>A burndown chart against a dashed ideal line</li>
+                <li>Sprint reminders 5 days and 3 days before, and on the day; ticket reminders 1 to 7 days before, set for the whole workspace</li>
+                <li>Progress tracked by items done and points completed</li>
                 <li>Bulk-add work from an Excel template</li>
               </ul>
             </div>
@@ -288,10 +287,6 @@ export default function Landing({ signedIn }: Props) {
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#9d93ff', marginBottom: 14 }}>
                 <span>18 of 26 items done</span>
                 <span>42 of 60 points</span>
-              </div>
-              <div style={{ background: '#15132b', borderRadius: 12, padding: 12, border: '1px solid #2e2a52' }}>
-                <div style={{ fontSize: 11, color: '#c9c5ee', marginBottom: 6 }}>Burndown · points remaining</div>
-                <BurndownMock />
               </div>
             </div>
           </div>
@@ -330,8 +325,8 @@ export default function Landing({ signedIn }: Props) {
               <div className={s.role}><h3>Admin</h3><p>Everything, including users, the business directory and the client portal.</p></div>
               <div className={s.role}><h3>Project manager</h3><p>Runs sprints and project teams.</p></div>
               <div className={s.role}><h3>Developer &amp; QA</h3><p>The board, tickets, sprints and project chat.</p></div>
-              <div className={`${s.role} ${s.roleMint}`}><h3>Sales / BD</h3><p>The same staff app, to follow client work.</p></div>
-              <div className={`${s.role} ${s.roleInk}`}><h3>Client</h3><p>Only their own portal: their project, concerns and a private chat.</p></div>
+              <div className={`${s.role} ${s.roleMint}`}><h3>BD</h3><p>Talks to clients and passes their issues to the developers.</p></div>
+              <div className={`${s.role} ${s.roleInk}`}><h3>Client</h3><p>Only their own portal: their project, concerns and a private chat with business development.</p></div>
             </div>
           </div>
         </section>

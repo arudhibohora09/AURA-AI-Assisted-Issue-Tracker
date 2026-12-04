@@ -50,7 +50,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     if (email !== undefined && email.trim() !== target.email) {
-      const conflict = await prisma.user.findUnique({ where: { email: email.trim() } });
+      const conflict = await prisma.user.findFirst({ where: { email: { equals: email.trim(), mode: 'insensitive' }, id: { not: target.id } } });
       if (conflict) {
         return res.status(409).json({ error: 'A user with that email already exists' });
       }
