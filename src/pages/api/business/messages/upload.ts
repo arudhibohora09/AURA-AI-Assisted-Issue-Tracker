@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import { parseAndMirror } from '@/lib/storage';
 import { randomUUID } from 'crypto';
 import { mkdir } from 'fs/promises';
 import path from 'path';
@@ -47,7 +48,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   let fields: formidable.Fields;
   let files: formidable.Files;
   try {
-    [fields, files] = await form.parse(req);
+    [fields, files] = await parseAndMirror(form, req);
   } catch {
     return res.status(400).json({ error: 'Upload failed — file may be too large (100MB max)' });
   }

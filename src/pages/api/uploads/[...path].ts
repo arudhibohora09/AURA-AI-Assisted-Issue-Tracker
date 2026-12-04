@@ -4,6 +4,7 @@ import { stat } from 'fs/promises';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser, isStaff } from '@/lib/auth';
+import { ensureLocal } from '@/lib/storage';
 import { assertProjectAccess, UPLOADS_DIR, ProjectAccessError } from '@/lib/chat';
 import { isBusinessTeam } from '@/lib/leadTypes';
 import { INLINE_SAFE_TYPES } from '@/lib/chatFiles';
@@ -89,6 +90,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   let fileStat;
   try {
+    if (!(await ensureLocal(resolved))) return res.status(404).json({ error: 'Not found' });
     fileStat = await stat(resolved);
   } catch {
     return res.status(404).json({ error: 'Not found' });

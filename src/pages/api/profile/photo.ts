@@ -1,4 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
+import { parseAndMirror, removeFile } from '@/lib/storage';
 import { randomUUID } from 'crypto';
 import { mkdir, unlink } from 'fs/promises';
 import path from 'path';
@@ -42,7 +43,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     let fields: formidable.Fields;
     let files: formidable.Files;
     try {
-      [fields, files] = await form.parse(req);
+      [fields, files] = await parseAndMirror(form, req);
     } catch {
       return res.status(400).json({ error: 'Upload failed. Use a PNG, JPG, WEBP or GIF image under 5MB.' });
     }
@@ -57,11 +58,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   const discard = async () => {
-    if (newFile) await unlink(path.join(AVATARS_DIR, newFile)).catch(() => undefined);
+    if (newFile) await removeFile(path.join(AVATARS_DIR, newFile));
   };
   const removeOld = async (url: string | null) => {
     const old = avatarFileFromUrl(url);
-    if (old && old !== newFile) await unlink(path.join(AVATARS_DIR, old)).catch(() => undefined);
+    if (old && old !== newFile) await removeFile(path.join(AVATARS_DIR, old));
   };
   const nextUrl = newFile ? avatarUrlFor(newFile) : null;
 

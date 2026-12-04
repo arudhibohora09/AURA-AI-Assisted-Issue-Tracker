@@ -41,12 +41,12 @@ export function setSessionCookie(res: NextApiResponse, userId: string) {
   const maxAge = 60 * 60 * 24 * 30;
   res.setHeader(
     'Set-Cookie',
-    `${COOKIE_NAME}=${value}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}`
+    `${COOKIE_NAME}=${value}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`
   );
 }
 
 export function clearSessionCookie(res: NextApiResponse) {
-  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`);
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
 }
 
 async function loadUser(userId: string | null): Promise<User | null> {
@@ -80,6 +80,24 @@ export async function bootstrapAdmin(): Promise<User> {
     });
   }
   return admin;
+}
+
+/**
+ * First-run admin login. Development keeps the admin/admin shortcut. In production it is off unless
+ * BOOTSTRAP_ADMIN_USERNAME and BOOTSTRAP_ADMIN_PASSWORD are set, and even then it only works until that
+ * account exists — after that the account signs in normally with its stored (changeable) password.
+ */
+export async function tryBootstrapLogin(username: string, password: string): Promise<User | null> {
+  const production = process.env.NODE_ENV === 'production';
+  const wantedUser = process.env.BOOTSTRAP_ADMIN_USERNAME || (production ? '' : 'admin');
+  const wantedPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD || (production ? '' : 'admin');
+  if (!wantedUser || !wantedPassword || username !== wantedUser || password !== wantedPassword) return null;
+  if (!production) return bootstrapAdmin();
+  const existing = await prisma.user.findUnique({ where: { email: wantedUser } });
+  if (existing) return null;
+  return prisma.user.create({
+    data: { name: 'Admin', email: wantedUser, passwordHash: await bcrypt.hash(wantedPassword, 10), role: 'ADMIN', isActive: true },
+  });
 }
 
 /** True for internal staff roles; false for business/client accounts. */

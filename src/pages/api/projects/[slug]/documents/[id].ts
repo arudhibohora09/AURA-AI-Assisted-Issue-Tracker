@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { unlink } from 'fs/promises';
+import { removeFile } from '@/lib/storage';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
@@ -25,6 +25,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   await prisma.projectDocument.delete({ where: { id: doc.id } });
   const resolved = path.join(UPLOADS_DIR, doc.storagePath);
-  if (resolved.startsWith(UPLOADS_DIR)) await unlink(resolved).catch(() => undefined);
+  if (resolved.startsWith(UPLOADS_DIR)) await removeFile(resolved);
   return res.status(200).json({ ok: true });
 }

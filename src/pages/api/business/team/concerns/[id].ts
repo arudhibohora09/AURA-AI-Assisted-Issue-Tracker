@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { copyFile, mkdir } from 'fs/promises';
+import { ensureLocal, mirrorFile } from '@/lib/storage';
 import path from 'path';
 import type { TaskPriority } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
@@ -66,7 +67,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     for (const a of files) {
       const name = `${Date.now()}-${path.basename(a.storagePath)}`;
       try {
+        await ensureLocal(path.join(UPLOADS_DIR, a.storagePath));
         await copyFile(path.join(UPLOADS_DIR, a.storagePath), path.join(dir, name));
+        await mirrorFile(path.join(dir, name));
       } catch {
         continue; // a missing file on disk should not block forwarding the concern
       }

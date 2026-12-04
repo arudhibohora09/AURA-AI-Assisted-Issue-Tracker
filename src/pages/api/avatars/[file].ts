@@ -3,6 +3,7 @@ import { createReadStream } from 'fs';
 import { stat } from 'fs/promises';
 import path from 'path';
 import { getCurrentUser } from '@/lib/auth';
+import { ensureLocal } from '@/lib/storage';
 import { AVATARS_DIR, AVATAR_FILE_PATTERN, AVATAR_MIME_BY_EXT, avatarFileFromUrl } from '@/lib/avatars';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -29,6 +30,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const resolved = path.join(AVATARS_DIR, file);
   let fileStat;
   try {
+    if (!(await ensureLocal(resolved))) return res.status(404).json({ error: 'Not found' });
     fileStat = await stat(resolved);
   } catch {
     return res.status(404).json({ error: 'Not found' });

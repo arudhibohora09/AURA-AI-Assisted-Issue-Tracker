@@ -2,7 +2,7 @@ const { createServer } = require('http');
 const { createHmac, timingSafeEqual } = require('crypto');
 const { Server } = require('socket.io');
 
-const PORT = process.env.SOCKET_PORT || 4001;
+const PORT = process.env.PORT || process.env.SOCKET_PORT || 4001;
 const APP_URL = process.env.APP_URL || 'http://localhost:3000';
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const INTERNAL_RELAY_SECRET = process.env.INTERNAL_RELAY_SECRET;

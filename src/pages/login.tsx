@@ -59,6 +59,7 @@ export default function Login() {
         <Logo size={40} />
         <span style={taglineStyle}>{BRAND_TAGLINE}</span>
         <h1 style={{ margin: '26px 0 16px', fontSize: 26, color: COLORS.ink }}>Sign in</h1>
+        {process.env.NODE_ENV !== 'production' && (
         <div style={demoStyle}>
           <span style={{ color: AURA_COLORS.mint, fontSize: 18 }}>✦</span>
           <span style={{ flex: 1, fontSize: 13 }}>
@@ -68,6 +69,7 @@ export default function Login() {
             Use demo
           </button>
         </div>
+        )}
         {error && <p style={{ color: COLORS.danger, background: COLORS.dangerBg, padding: '8px 12px', borderRadius: 8, fontSize: 13 }}>{error}</p>}
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <label htmlFor="login-username" style={labelStyle}>Username</label>

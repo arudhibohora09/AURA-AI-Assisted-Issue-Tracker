@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
-import { bootstrapAdmin, setSessionCookie } from '@/lib/auth';
+import { setSessionCookie, tryBootstrapLogin } from '@/lib/auth';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -14,9 +14,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(400).json({ error: 'Email and password are required' });
   }
 
-  // Hardcoded shortcut: admin/admin also works here, sharing the same super-account with staff login.
-  if (username === 'admin' && password === 'admin') {
-    const admin = await bootstrapAdmin();
+  // First-run admin shortcut, shared with the staff login (see tryBootstrapLogin).
+  const admin = await tryBootstrapLogin(username, password);
+  if (admin) {
     setSessionCookie(res, admin.id);
     return res.status(200).json({ id: admin.id, name: admin.name });
   }

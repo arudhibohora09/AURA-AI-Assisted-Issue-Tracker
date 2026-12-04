@@ -56,12 +56,15 @@ export function signSocketToken(projectId: string, userId: string): string {
 export async function broadcastToProject(projectId: string, event: string, payload: unknown): Promise<void> {
   const secret = process.env.INTERNAL_RELAY_SECRET;
   if (!secret) return;
-  const socketUrl = `http://localhost:${process.env.SOCKET_PORT || 4001}`;
+  // On a host where the chat server is its own service, SOCKET_INTERNAL_URL points at it.
+  const socketUrl = process.env.SOCKET_INTERNAL_URL || `http://localhost:${process.env.SOCKET_PORT || 4001}`;
   try {
     await fetch(`${socketUrl}/internal/broadcast`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-internal-secret': secret },
       body: JSON.stringify({ projectId, event, payload }),
+      // A sleeping or slow chat server must never hold up the request that triggered the broadcast.
+      signal: AbortSignal.timeout(3000),
     });
   } catch {
     // socket server may be down — the client's polling fallback will pick this up
