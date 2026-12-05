@@ -5,10 +5,19 @@ Free tiers change; confirm limits on each pricing page. Free Render services sle
 first visit after a quiet spell is slow, and chat reconnects after a nap.
 
 ## 1. Database (Neon)
-1. Sign up at neon.tech, create a project, copy the **pooled connection string**.
-2. Keep it for `DATABASE_URL` (it should end with `?sslmode=require`).
+1. Sign up at neon.com and create a project. Pick the region closest to your Render region (e.g. Singapore for both).
+2. Dashboard → **Connect** → turn **Connection pooling OFF** → copy the connection string. Migrations need the
+   direct (non-pooled) connection.
+3. Keep it for `DATABASE_URL` (it ends with `?sslmode=require`). It contains the password: paste it only into Render.
 
-## 2. File storage (Cloudflare R2)
+## 2. File storage
+
+Any S3-compatible storage works. **Supabase Storage** (free, no card): create a project, then Storage → New bucket
+(`aura-uploads`, private), then Project Settings → Storage → S3 Connection: copy the Endpoint and Region and create
+an access key. Set `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`.
+Free Supabase allows files up to 50 MB; larger uploads will fail.
+
+### Alternative: Cloudflare R2 (needs a payment card to activate)
 1. Cloudflare dashboard → R2 → create a bucket (e.g. `aura-uploads`). Keep it private.
 2. R2 → Manage API tokens → create a token with **Object Read & Write** on that bucket.
 3. Note: bucket name, S3 endpoint (`https://<account-id>.r2.cloudflarestorage.com`), access key id, secret.
