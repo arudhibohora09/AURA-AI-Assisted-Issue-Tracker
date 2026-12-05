@@ -5,7 +5,7 @@ services:
     name: aura
     runtime: node
     plan: free
-    buildCommand: npm install --include=dev && npx prisma migrate deploy && npm run build
+    buildCommand: node scripts/check-env.mjs && npm install --include=dev && npx prisma migrate deploy && npm run build
     startCommand: npm start
     healthCheckPath: /login
     envVars:
