@@ -10,6 +10,7 @@ if (!url || !url.trim()) {
   if (/^\s|\s$/.test(url)) problems.push('DATABASE_URL has a space or line break at the start or end. Re-paste it without extra spaces.');
   if (/^["']|["']$/.test(url.trim())) problems.push('DATABASE_URL has quote marks around it. Remove the quotes.');
   if (!/^postgres(ql)?:\/\//.test(url.trim().replace(/^["']/, ''))) problems.push('DATABASE_URL must start with postgresql://');
+  if (/@(localhost|127\.0\.0\.1|0\.0\.0\.0)[:/]/.test(url.trim())) problems.push('DATABASE_URL points at localhost, which is your own computer. Render cannot reach it. Use the Neon connection string (host ends in neon.tech).');
   if (/-pooler\./.test(url)) warnings.push('DATABASE_URL looks like the pooled Neon address (contains -pooler). Use the direct one: turn Connection pooling OFF in Neon, then copy again.');
   if (!/sslmode=require/.test(url)) warnings.push('DATABASE_URL does not end with ?sslmode=require (Neon needs it).');
 }
