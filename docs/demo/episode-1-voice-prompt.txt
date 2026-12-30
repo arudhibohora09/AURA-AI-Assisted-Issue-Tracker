@@ -1,0 +1,21 @@
+Create a voice-over for a 89-second product demo video.
+
+LANGUAGE: Speak in everyday, conversational Nepali. Keep these words in English: aura, QA, AI, bug, ticket, Generate.
+PRONUNCIATION: "aura" is the English word, said "AW-ra".
+TONE: Fun, friendly, confident and clear, like showing a friend something cool. Start with "Hello" energy. Do not use "Namaste" or "Namaskar". No stiff or formal language.
+PACE: Natural, with a short pause between parts. Each part must fit inside its time slot.
+OUTPUT: One audio file, 1:29 long, with no background music.
+
+SCRIPT (say each part in Nepali, matching the meaning, not word for word):
+
+[0:00 - 0:05] Hey there! Meet aura. No more reporting the same bug twice.
+[0:05 - 0:12] This is the project board: every ticket in one place. Found a bug? Hit New Ticket.
+[0:12 - 0:19] Here's our bug: we click Save, and nothing happens.
+[0:19 - 0:30] Add a title and the steps. Then pick the environment, browser and device.
+[0:30 - 0:43] Press Generate. AI writes detailed steps, the actual result and the expected result.
+[0:43 - 0:53] Attach the screenshot, set priority and deadline, pick a developer, and create the ticket.
+[0:53 - 0:58] Done! The ticket is ready.
+[0:58 - 1:09] Now a second tester, Suman, finds the same bug. aura says: this is already reported!
+[1:09 - 1:18] Suman opens that ticket, and aura shows that Nisha already has it open.
+[1:18 - 1:24] The board shows it too. So two testers don't work on the same thing.
+[1:24 - 1:29] One bug, one report. That's QA with aura!

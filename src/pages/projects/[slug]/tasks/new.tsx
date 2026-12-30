@@ -111,6 +111,17 @@ const KIND_LABELS: Record<string, string> = {
   OTHER: 'Other',
 };
 
+const ENVIRONMENT_FIELDS = [
+  { key: 'environment', label: 'Environment', options: ['Development', 'Staging', 'Production'] },
+  { key: 'browser', label: 'Browser', options: ['Chrome', 'Firefox', 'Safari', 'Edge', 'Mobile app'] },
+  { key: 'device', label: 'Device', options: ['Windows', 'macOS', 'Linux', 'Android', 'iPhone / iPad'] },
+] as const;
+type EnvironmentChoice = Record<(typeof ENVIRONMENT_FIELDS)[number]['key'], string>;
+const environmentText = (choice: EnvironmentChoice) => ENVIRONMENT_FIELDS.map((f) => choice[f.key]).filter(Boolean).join(', ');
+
+/** The line under the report's "Environment:" heading, however the editor wrapped it. */
+const ENVIRONMENT_LINE = /(Environment:\s*(?:<\/(?:div|p|b|strong)>\s*)*(?:(?:<br\s*\/?>|<(?:div|p)>|\n)\s*)+)([^<\n]*)/i;
+
 const PRIORITIES: TaskPriority[] = ['LOW', 'NORMAL', 'HIGH', 'URGENT'];
 const SEVERITIES: RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 
@@ -126,6 +137,7 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
   const [architectural, setArchitectural] = useState(false);
   const [taskType, setTaskType] = useState<TaskType>(initialSprintId ? 'STORY' : 'BUG_FIXES');
   const isBug = isBugType(taskType);
+  const [environment, setEnvironment] = useState<EnvironmentChoice>({ environment: '', browser: '', device: '' });
   const [duplicates, setDuplicates] = useState<DuplicateMatch[]>([]);
   const [dismissedDupes, setDismissedDupes] = useState<string[]>([]);
 
@@ -194,6 +206,16 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
   // Ctrl+V anywhere on this page attaches a pasted screenshot (or a copied file) as proof; the AI reads screenshots on Generate.
   usePasteFiles((files) => setPendingFiles((prev) => [...prev, ...files]));
 
+  function chooseEnvironment(key: keyof EnvironmentChoice, value: string) {
+    const next = { ...environment, [key]: value };
+    setEnvironment(next);
+    // A report that is already in the editor is updated straight away.
+    if (ENVIRONMENT_LINE.test(report)) {
+      setReport(report.replace(ENVIRONMENT_LINE, (_match, heading) => heading + (environmentText(next) || '[Add environment, browser and device]')));
+      setReportResetKey((k) => k + 1);
+    }
+  }
+
   async function generateReport() {
     if (!rawDescription.trim() && screenshots.length === 0) {
       setError('Enter the steps to reproduce, describe the problem, or attach a screenshot first.');
@@ -218,7 +240,9 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
         return;
       }
       setName(data.title);
-      setReport(String(data.report).replace(/\n/g, '<br>'));
+      const generated = String(data.report).replace(/\n/g, '<br>');
+      const chosen = environmentText(environment);
+      setReport(chosen ? generated.replace(ENVIRONMENT_LINE, (_match, heading) => heading + chosen) : generated);
       setReportResetKey((k) => k + 1);
       setPriority(data.priority);
       setSeverity(data.severity);
@@ -256,7 +280,13 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
       return;
     }
     const strippedReport = report.replace(/<[^>]+>/g, '').trim();
-    const description = strippedReport ? report : rawDescription.trim();
+    let description = strippedReport ? report : rawDescription.trim();
+    // Typed reports have no Environment section yet, so the choice is added at the end.
+    const chosen = isBug ? environmentText(environment) : '';
+    if (chosen && !ENVIRONMENT_LINE.test(description)) {
+      const br = strippedReport ? '<br>' : '\n';
+      description = `${description}${br}${br}Environment:${br}${chosen}`;
+    }
     if (!description.trim()) {
       setError('Description is required.');
       return;
@@ -508,6 +538,24 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
             </label>
           )}
         </div>
+
+        {isBug && (
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+            {ENVIRONMENT_FIELDS.map((f) => (
+              <label key={f.key} style={{ ...labelStyle, flex: 1, minWidth: 120 }}>
+                {f.label}
+                <select style={inputStyle} value={environment[f.key]} onChange={(e) => chooseEnvironment(f.key, e.target.value)} title={`Where the bug happens: ${f.label.toLowerCase()}`}>
+                  <option value="">Not specified</option>
+                  {f.options.map((o) => (
+                    <option key={o} value={o}>
+                      {o}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+        )}
 
         <label style={labelStyle}>
           Description{isBug ? ' (editable — AI fills this in from your steps to reproduce)' : ''} *

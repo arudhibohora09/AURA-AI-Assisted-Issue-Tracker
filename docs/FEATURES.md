@@ -127,6 +127,8 @@ QA does not have to format a report by hand.
 
 From there QA tests the fix in QA Testing, accepts it (Verification) or sends it back with a note; reports count it as a success or failure automatically. Requires an AI provider (OpenAI or local Ollama); without one the form still works and the report is typed by hand. See [section 14](#14-ai-helpers).
 
+On the new-ticket form, bug types also have **Environment**, **Browser** and **Device** dropdowns. The choice fills the report's Environment section, before or after **Generate**.
+
 ## 5. Sprint planning
 
 Sprints plan any kind of work, not only bugs. Open the global `/sprints` page or a project's `/projects/<slug>/sprints`.
