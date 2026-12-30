@@ -7,6 +7,7 @@ import { sanitizeRichText } from '@/lib/richText';
 import { normalizeStages, STATUS_LABELS } from '@/lib/statusFlow';
 import { canManageDevelopment } from '@/lib/devAccess';
 import { validateTicketDeadline } from '@/lib/dateRules';
+import { deadlineProblem, getLinkedProjects, shareTask } from '@/lib/sharedTickets';
 
 const VALID_PRIORITIES = new Set<string>(Object.values(TaskPriority));
 const VALID_TYPES = new Set<string>(Object.values(TaskType));
@@ -53,6 +54,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     sprintId,
     storyPoints,
     architecturalChange,
+    alsoInProjectIds,
   } = req.body ?? {};
 
   if (typeof name !== 'string' || !name.trim()) {
@@ -131,6 +133,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     ? assigneeIds.filter((id): id is string => typeof id === 'string')
     : [];
 
+  // Linked projects (e.g. Mobile) that should get this ticket too. All are checked before anything is created.
+  const alsoIds: string[] = Array.isArray(alsoInProjectIds) ? [...new Set(alsoInProjectIds.filter((x): x is string => typeof x === 'string'))] : [];
+  const linked = alsoIds.length > 0 ? await getLinkedProjects(project.id) : [];
+  const targets = linked.filter((p) => alsoIds.includes(p.id));
+  if (targets.length !== alsoIds.length) {
+    return res.status(400).json({ error: 'That project is not linked to this one' });
+  }
+  if (targets.length > 0) {
+    if (validatedParentTaskId) return res.status(400).json({ error: 'Sub tasks cannot be shared. Share the main ticket.' });
+    if (taskType === 'CLIENT_CONCERN') return res.status(400).json({ error: 'Client issues cannot be shared' });
+    const problem = targets.map((p) => deadlineProblem(deadlineDate, p)).find(Boolean);
+    if (problem) return res.status(400).json({ error: problem });
+  }
+
   const task = await prisma.task.create({
     data: {
       projectId: project.id,
@@ -168,6 +184,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     `${user.name} assigned you to "${task.name}"`,
     `/projects/${project.slug}/tasks/${task.id}`
   );
+
+  for (const target of targets) await shareTask(task.id, target, user);
 
   return res.status(201).json({ id: task.id });
 }

@@ -54,15 +54,28 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(404).json({ error: 'Not found' });
   }
 
-  const staffHasProjectAccess = async () => {
-    if (!isStaff(user.role)) return false;
+  const isMemberOf = async (id: string) => {
     try {
-      await assertProjectAccess(projectId, user.id);
+      await assertProjectAccess(id, user.id);
       return true;
     } catch (err) {
       if (err instanceof ProjectAccessError) return false;
       throw err;
     }
+  };
+
+  const staffHasProjectAccess = async () => {
+    if (!isStaff(user.role)) return false;
+    if (await isMemberOf(projectId)) return true;
+    // A shared ticket's files are shown in every linked project that has a copy of it.
+    if (!taskAttachment) return false;
+    const owner = await prisma.task.findUnique({ where: { id: taskAttachment.taskId }, select: { sharedId: true } });
+    if (!owner?.sharedId) return false;
+    const copies = await prisma.task.findMany({ where: { sharedId: owner.sharedId }, select: { projectId: true } });
+    for (const copy of copies) {
+      if (await isMemberOf(copy.projectId)) return true;
+    }
+    return false;
   };
 
   if (bdAttachment) {

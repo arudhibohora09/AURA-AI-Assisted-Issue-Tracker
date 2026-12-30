@@ -63,6 +63,8 @@ Reminder preferences are saved with `PATCH /api/settings` (see Profiles and sett
 | POST, DELETE | `/api/tasks/[id]/presence` | Heartbeat and release the "I have this open" marker |
 | POST | `/api/tasks/[id]/summarize` | AI ticket summary |
 | POST | `/api/tasks/[id]/triage` | AI triage and risk suggestion |
+| POST | `/api/tasks/[id]/share` | `{ projectId }`: put the ticket into a linked project too |
+| PUT | `/api/projects/[slug]/links` | `{ projectIds }`: set which projects share tickets with this one (admin) |
 
 ## Chat and notifications
 

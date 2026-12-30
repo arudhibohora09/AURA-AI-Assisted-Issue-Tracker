@@ -34,30 +34,13 @@ TITLE
 - At most 12 words, in the form "<Feature>: <what goes wrong> <when>".
 - Describe the real symptom. Do not use words like "loop", "crash" or "broken" unless the notes show exactly that.
 
-REPORT - plain text, these sections in this order, each heading on its own line:
-
-Summary:
-1-2 sentences: who did what, what went wrong, and why it matters to the user.
-
-Preconditions:
-Accounts, roles, settings or data needed before step 1. Use a placeholder if unknown.
-
-Environment:
-Environment, build or version, browser/device. Copy only what the notes state. For anything not stated write a placeholder such as [Add environment: dev, staging or production] and never pick one yourself.
-
-Steps to Reproduce:
-- Numbered list. Each step is ONE user action that starts with a verb (Log in, Click, Open...).
-- A system response is NOT a step. Put it in parentheses at the end of the step that caused it.
-  Example: notes "Delete account / Now, redirects to login page" become
-  "3. Delete the Delegate account. (User is logged out and sent to the login page.)"
-- Keep every distinct action from the notes, in the same order. Only merge steps that are exact repeats; never drop a step.
-- Stop at the step where the bug appears.
-
-Actual Result:
-What happens, including the exact error text, page or URL, and HTTP status when the notes give them; otherwise placeholders.
-
-Expected Result:
-What should happen instead. If the notes do not state it, write the most likely expectation and add [Confirm expected behavior].
+FIELDS - fill every one of them. Never leave one empty.
+- "summary": 1-2 sentences: who did what, what went wrong, and why it matters to the user.
+- "preconditions": accounts, roles, settings or data needed before step 1. Include only what this bug needs. Use a placeholder if unknown.
+- "environment": environment, build or version, browser/device. Copy only what the notes state, otherwise "[Add environment, browser and device]".
+- "steps": detailed steps to reproduce, at least 3. Each is ONE user action that starts with a verb (Open, Click, Enter...) and names the page or control. Break the notes' short lines into the separate actions a new tester would need, such as opening the page before clicking on it. Keep every action from the notes, in order, without adding features they do not mention. Add a log in step only when the notes or the feature need an account. Stop at the step where the bug appears. No numbering.
+- "actualResult": what happens now, in full sentences. Include exact error text, page or URL and HTTP status when the notes give them.
+- "expectedResult": what should happen instead, in full sentences. It must be the correct behaviour, never a repeat of the bug. If the notes do not state it, write the most likely expectation and add [Confirm expected behavior].
 
 SEVERITY (impact on the user)
 - CRITICAL: data loss, security or payment issue, app crash, or a core flow blocked for everyone with no workaround.
@@ -72,9 +55,13 @@ PRIORITY (how soon to fix)
 - LOW: LOW severity.
 
 OUTPUT
-Return ONLY valid JSON, no markdown fences:
-{"title": string, "report": string, "severity": "LOW"|"MEDIUM"|"HIGH"|"CRITICAL", "priority": "LOW"|"NORMAL"|"HIGH"|"URGENT", "reason": string}
-"reason" is one sentence explaining the severity and priority. Use \\n for line breaks inside "report".`;
+Return ONLY valid JSON with the fields title, summary, preconditions, environment, steps, actualResult, expectedResult, severity, priority and reason.
+"reason" is one sentence explaining the severity and priority.
+
+EXAMPLE
+Tester's notes: "reset password / enter email / click send / no email comes"
+{"title":"Password reset: email never arrives after requesting it","summary":"A user who asks to reset their password receives no email, so they cannot get back into their account.","preconditions":["A registered account"],"environment":"[Add environment, browser and device]","steps":["Open the login page.","Click the password reset link.","Enter the email address of a registered account.","Click Send.","Check the inbox and the spam folder."],"actualResult":"No password reset email arrives.","expectedResult":"A password reset email arrives with a link to set a new password. [Confirm expected behavior]","severity":"HIGH","priority":"HIGH","reason":"Users who forget their password are locked out of their account."}
+The example shows the format only. Never copy its content into another report.`;
 
 /** Added to the system prompt only when screenshots are attached. */
 export const SCREENSHOT_ADDENDUM = `
@@ -89,15 +76,10 @@ The tester attached one or more screenshots. Read them carefully together with t
   * Visible errors: error banners, red validation messages, blank screens, loading states that never finish.
 - If the notes and the screenshot disagree, trust the screenshot for what is shown and the notes for what the tester did.
 - If the notes are empty, write the steps as a placeholder: [Add the steps that lead to this screen].
-- Add a section to the report, directly after "Actual Result:":
-
-Screenshot Findings:
-A short bulleted list of the facts you read from the screenshot, one per line, each starting with "- ".
-
 - Add these three fields to the JSON:
   "issueKind": "DUPLICATE_ENTRIES" if the main problem is repeated items, "UI_UX" if it is a layout, visual or usability problem, "FUNCTIONAL" if the screen shows something not working, otherwise "OTHER".
   "whatIsShown": one or two plain sentences saying which screen it is and what it shows.
-  "findings": an array of the same short facts as in the Screenshot Findings section (at most 6).
+  "findings": an array of short facts you read from the screenshot (at most 6).
 - Severity for a UI or duplicate-entry problem: LOW for cosmetic, MEDIUM when it confuses users or shows wrong data, HIGH when it blocks a task.`;
 
 export function buildBugReportUserPrompt(input: {
@@ -119,6 +101,57 @@ export function buildBugReportUserPrompt(input: {
     .join("\n");
 }
 
+const text = { type: "string" };
+const list = { type: "array", items: { type: "string" } };
+
+/**
+ * The shape the model must answer in. Asking for each part as its own field is what guarantees the report has
+ * steps, an actual result and an expected result: small local models drop sections asked for in free text.
+ */
+export function bugReportResponseFormat(withImages: boolean) {
+  const properties: Record<string, object> = {
+    title: text,
+    summary: text,
+    preconditions: list,
+    environment: text,
+    steps: { ...list, minItems: 3 },
+    actualResult: text,
+    expectedResult: text,
+    severity: { type: "string", enum: [...SEVERITIES] },
+    priority: { type: "string", enum: [...PRIORITIES] },
+    reason: text,
+    ...(withImages ? { issueKind: { type: "string", enum: [...ISSUE_KINDS] }, whatIsShown: text, findings: list } : {}),
+  };
+  return {
+    type: "json_schema" as const,
+    json_schema: { name: "bug_report", strict: true, schema: { type: "object", properties, required: Object.keys(properties), additionalProperties: false } },
+  };
+}
+
+const lines = (value: unknown): string[] =>
+  (Array.isArray(value) ? value : typeof value === "string" ? value.split("\n") : [])
+    .map((v) => String(v).replace(/^\s*(?:\d+[.)]|-)\s*/, "").trim())
+    .filter(Boolean);
+
+/** Lays the fields out as the plain-text report the Description editor shows. */
+function composeReport(data: Record<string, unknown>): string {
+  const one = (value: unknown, placeholder: string) => String(value ?? "").trim() || placeholder;
+  const bullets = (values: string[]) => values.map((v) => `- ${v}`).join("\n");
+  const findings = lines(data.findings);
+  const steps = lines(data.steps);
+  return [
+    ["Summary", one(data.summary, "[Add a summary]")],
+    ["Preconditions", bullets(lines(data.preconditions)) || "[Add preconditions]"],
+    ["Environment", one(data.environment, "[Add environment, browser and device]")],
+    ["Steps to Reproduce", steps.map((v, i) => `${i + 1}. ${v}`).join("\n") || "[Add the steps]"],
+    ["Actual Result", one(data.actualResult, "[Add what happens]")],
+    ...(findings.length ? [["Screenshot Findings", bullets(findings)]] : []),
+    ["Expected Result", one(data.expectedResult, "[Add what should happen]")],
+  ]
+    .map(([heading, body]) => `${heading}:\n${body}`)
+    .join("\n\n");
+}
+
 /** Parses the model's reply safely; falls back to sane defaults instead of throwing. */
 export function parseBugReport(raw: string): GeneratedBugReport {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
@@ -137,7 +170,7 @@ export function parseBugReport(raw: string): GeneratedBugReport {
 
   return {
     title: String(data.title ?? "").trim(),
-    report: String(data.report ?? data.description ?? "").trim(),
+    report: data.steps || data.actualResult || data.expectedResult ? composeReport(data) : String(data.report ?? data.description ?? "").trim(),
     severity: pick(data.severity, SEVERITIES, "MEDIUM"),
     priority: pick(data.priority, PRIORITIES, "NORMAL"),
     reason: String(data.reason ?? "").trim(),

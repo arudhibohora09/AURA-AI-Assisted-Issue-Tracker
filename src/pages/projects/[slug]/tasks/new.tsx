@@ -17,6 +17,7 @@ import AssigneeDropdown from '@/components/AssigneeDropdown';
 import { TASK_TYPES, TYPE_LABELS, isBugType } from '@/lib/taskTypes';
 import type { DuplicateMatch } from '@/lib/duplicates';
 import DateInput from '@/components/DateInput';
+import { getLinkedProjects } from '@/lib/sharedTickets';
 
 type UserOption = { id: string; name: string };
 type SprintOption = { id: string; name: string };
@@ -31,6 +32,8 @@ type Props = {
   parentTask: { id: string; name: string } | null;
   /** Lead, project manager or admin: may mark a ticket as an architectural change. */
   canFlagMajor: boolean;
+  /** Projects this one shares tickets with (e.g. the Mobile project of a Web project). */
+  linkedProjects: { id: string; name: string }[];
 };
 
 export const getServerSideProps: GetServerSideProps<Props> = async (context) => {
@@ -78,6 +81,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       initialSprintId,
       parentTask,
       canFlagMajor: await canManageDevelopment(session.user, project.id),
+      linkedProjects: (await getLinkedProjects(project.id)).map((p) => ({ id: p.id, name: p.name })),
     },
   };
 };
@@ -110,7 +114,8 @@ const KIND_LABELS: Record<string, string> = {
 const PRIORITIES: TaskPriority[] = ['LOW', 'NORMAL', 'HIGH', 'URGENT'];
 const SEVERITIES: RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 
-export default function NewTicket({ currentUser, project, users, sprints, initialStatus, initialSprintId, parentTask, canFlagMajor }: Props) {
+export default function NewTicket({ currentUser, project, users, sprints, initialStatus, initialSprintId, parentTask, canFlagMajor, linkedProjects }: Props) {
+  const [alsoIn, setAlsoIn] = useState<string[]>([]);
   const router = useRouter();
   const [name, setName] = useState('');
   const [rawDescription, setRawDescription] = useState('');
@@ -291,6 +296,7 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
           parentTaskId: parentTask?.id,
           sprintId: sprintId || undefined,
           architecturalChange: architectural || undefined,
+          alsoInProjectIds: !parentTask && alsoIn.length > 0 ? alsoIn : undefined,
         }),
       });
       const data = await res.json();
@@ -518,6 +524,21 @@ export default function NewTicket({ currentUser, project, users, sprints, initia
           Assignees *
           <AssigneeDropdown users={users} selectedIds={assigneeIds} onChange={setAssigneeIds} />
         </label>
+
+        {linkedProjects.length > 0 && !parentTask && (
+          <div style={labelStyle}>
+            Also add this ticket to
+            {linkedProjects.map((p) => (
+              <label key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 8, color: COLORS.ink }}>
+                <input type="checkbox" checked={alsoIn.includes(p.id)} onChange={(e) => setAlsoIn((prev) => (e.target.checked ? [...prev, p.id] : prev.filter((x) => x !== p.id)))} />
+                {p.name}
+              </label>
+            ))}
+            <span style={{ fontSize: 12, color: '#888' }}>
+              Each project tracks its own status. Assignees you pick are copied only if they are members of that project.
+            </span>
+          </div>
+        )}
 
         {canFlagMajor && !parentTask && (
           <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, color: COLORS.ink }}>

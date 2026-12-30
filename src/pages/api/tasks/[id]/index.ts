@@ -6,6 +6,7 @@ import { getCurrentUser, isStaff } from '@/lib/auth';
 import { sanitizeRichText } from '@/lib/richText';
 import { canDeleteTask } from '@/lib/taskAccess';
 import { canManageDevelopment } from '@/lib/devAccess';
+import { deadlineProblem, getCopies } from '@/lib/sharedTickets';
 
 const VALID_PRIORITIES = new Set<string>(Object.values(TaskPriority));
 const VALID_TYPES = new Set<string>(Object.values(TaskType));
@@ -112,6 +113,33 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const assigneeIdList: string[] | undefined = Array.isArray(assigneeIds)
       ? assigneeIds.filter((x): x is string => typeof x === 'string')
       : undefined;
+
+    // Shared fields that really changed are applied to the copies in linked projects as well.
+    const nextDeadline = deadline === undefined ? undefined : deadline ? new Date(deadline) : null;
+    const shared = {
+      ...(name !== undefined && name.trim() !== task.name ? { name: name.trim() } : {}),
+      ...(sanitizedDescription !== undefined && sanitizedDescription !== task.description ? { description: sanitizedDescription } : {}),
+      ...(priority !== undefined && priority !== task.priority ? { priority: priority as TaskPriority } : {}),
+      ...(taskType !== undefined && taskType !== task.taskType ? { taskType: taskType as TaskType } : {}),
+      ...(riskLevel !== undefined && riskLevel !== task.riskLevel ? { riskLevel: riskLevel as RiskLevel | null } : {}),
+      ...(nextDeadline !== undefined && (nextDeadline && dayKey(nextDeadline)) !== (task.deadline && dayKey(task.deadline)) ? { deadline: nextDeadline } : {}),
+    };
+    const copies = Object.keys(shared).length > 0 ? await getCopies(task) : [];
+    if (copies.length > 0 && shared.taskType === 'CLIENT_CONCERN') {
+      return res.status(400).json({ error: 'A shared ticket cannot become a client issue' });
+    }
+    if (shared.deadline) {
+      for (const copy of copies) {
+        const sprintRow = copy.sprintId ? await prisma.sprint.findUnique({ where: { id: copy.sprintId }, select: { endDate: true } }) : null;
+        const problem =
+          deadlineProblem(shared.deadline, copy.project) ??
+          (sprintRow && dayKey(shared.deadline) > dayKey(sprintRow.endDate) ? `${copy.project.name}: the deadline is after that ticket's sprint ends` : null);
+        if (problem) return res.status(400).json({ error: problem });
+      }
+    }
+    if (copies.length > 0) {
+      await prisma.task.updateMany({ where: { id: { in: copies.map((c) => c.id) } }, data: shared });
+    }
 
     const updated = await prisma.task.update({
       where: { id },

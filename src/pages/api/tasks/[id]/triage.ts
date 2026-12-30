@@ -62,6 +62,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       data: { riskLevel: parsed.riskLevel as RiskLevel },
     });
 
+    if (updated.sharedId) {
+      await prisma.task.updateMany({ where: { sharedId: updated.sharedId }, data: { riskLevel: updated.riskLevel } });
+    }
+
     return res.status(200).json({ riskLevel: updated.riskLevel, reason: parsed.reason });
   } catch (err) {
     console.error(err);

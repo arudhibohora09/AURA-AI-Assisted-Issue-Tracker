@@ -148,3 +148,4 @@ ClientProfile 1-* Subscription 1-* SubscriptionEvent;  ClientProfile 1-* Invoice
 | `20261029010000_project_releases` | `Release`, `ReleaseLevel`, `Project.startVersion`, `Task.architecturalChange` and `Task.releaseId` |
 
 Existing sprints created before the sprint-lifecycle migration were set to `PLANNED`.
+| `20261030000000_linked_projects_shared_tickets` | `Project.linkGroup` and `Task.sharedId` (one copy of a shared ticket per project) |

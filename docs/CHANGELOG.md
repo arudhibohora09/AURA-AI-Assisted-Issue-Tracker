@@ -2,6 +2,18 @@
 
 Newest first. Dates follow the migration names.
 
+## Fix: generated bug reports always have steps, actual and expected results
+
+Small local models often returned the tester's notes unchanged. **Generate** now asks for each part as its own field (JSON schema) and the app lays out the report: Summary, Preconditions, Environment, Steps to Reproduce, Actual Result, Expected Result (`src/lib/ai/bugReportPrompt.ts`).
+
+## Tickets shared between linked projects (web and mobile)
+
+- An admin links projects that build the same product on **Edit project → Linked projects**.
+- A ticket can go on several of them: tick them on the new-ticket form, or press **+ Add to …** on a ticket. Each project gets its own copy with its own key, status, sprint and assignees.
+- Title, description, type, priority, severity and deadline stay the same on every copy; comments and files are shown together. Board cards show the other project's status.
+- Sub tasks and client issues cannot be shared. Unlinking stops new sharing; existing shared tickets stay connected.
+- Migration `20261030000000_linked_projects_shared_tickets`; logic in `src/lib/sharedTickets.ts`.
+
 ## Paste screenshots with Ctrl+V everywhere
 
 - **One shared paste helper.** `src/lib/pasteFiles.ts` reads every file on the clipboard (snipping-tool screenshots, images copied from a page, files copied in Explorer) and names pasted images `screenshot-<date>-<time>.png`. `src/hooks/usePasteFiles.ts` lets a page or a box take pasted files; one document listener hands the paste to the claim used last, ignores claims that are not on screen, and leaves text pastes alone. `pasteFilesHandler` is for a single field.

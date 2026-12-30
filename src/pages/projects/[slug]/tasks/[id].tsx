@@ -27,6 +27,7 @@ import { taskKey } from '@/lib/devKeys';
 import { clientIssueOptions, clientIssueState } from '@/lib/clientIssueStatus';
 import { minutesLoggedToday } from '@/lib/timeLogReport';
 import { canDeleteTask } from '@/lib/taskAccess';
+import { getCopies, getLinkedProjects } from '@/lib/sharedTickets';
 import { WORKDAY_MINUTES } from '@/lib/timeLogTypes';
 
 type HistoryEntry = {
@@ -47,7 +48,9 @@ type SubtaskRow = {
   assignees: string[];
 };
 type TimeLogRow = { id: string; minutes: number; note: string | null; loggedAt: string; userName: string };
-type CommentRow = { id: string; body: string; createdAt: string; authorName: string };
+/** `from` names the linked project a comment or file was added in, when it is not this one. */
+type CommentRow = { id: string; body: string; createdAt: string; authorName: string; from?: string | null };
+type CopyRow = { id: string; status: TaskStatus; projectName: string; projectSlug: string; ticketKey: string };
 
 type DevLinkRow = {
   id: string;
@@ -73,9 +76,13 @@ type AttachmentRow = {
   mimeType: string;
   sizeBytes: number;
   caption: string | null;
+  from?: string | null;
 };
 
 type Props = {
+  /** This ticket's copies in linked projects, and the linked projects it is not in yet. */
+  copies: CopyRow[];
+  shareTargets: { id: string; name: string }[];
   currentUser: { id: string; name: string; role: string };
   project: { id: string; slug: string; name: string; clientName: string; stages: TaskStatus[]; keyPrefix: string | null };
   devLinks: DevLinkRow[];
@@ -145,14 +152,23 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
       subtasks: { orderBy: { createdAt: 'asc' }, include: { assignees: { include: { user: true } } } },
       parentTask: true,
       timeLogs: { orderBy: { loggedAt: 'asc' }, include: { user: true } },
-      comments: { orderBy: { createdAt: 'asc' }, include: { author: true } },
-      attachments: { orderBy: { createdAt: 'asc' } },
       sprint: true,
       devLinks: { orderBy: { createdAt: 'desc' } },
       release: { select: { version: true } },
     },
   });
   if (!task) return { notFound: true };
+
+  const copies = await getCopies(task);
+  const linked = task.parentTaskId || concern || task.taskType === 'CLIENT_CONCERN' ? [] : await getLinkedProjects(project.id);
+  const shareTargets = linked.filter((p) => !copies.some((c) => c.projectId === p.id)).map((p) => ({ id: p.id, name: p.name }));
+  // Discussion and files are one list across all copies.
+  const copyIds = copies.map((c) => c.id);
+  const fromName = (taskId: string) => copies.find((c) => c.id === taskId)?.project.name ?? null;
+  const [allComments, allAttachments] = await Promise.all([
+    prisma.comment.findMany({ where: { taskId: { in: [task.id, ...copyIds] } }, orderBy: { createdAt: 'asc' }, include: { author: true } }),
+    prisma.taskAttachment.findMany({ where: { taskId: { in: [task.id, ...copyIds] } }, orderBy: { createdAt: 'asc' } }),
+  ]);
 
   const [users, sprints] = await Promise.all([
     prisma.user.findMany({ where: { isActive: true, role: { not: 'CLIENT' } }, orderBy: { name: 'asc' } }),
@@ -177,6 +193,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         environment: l.environment,
         createdAt: l.createdAt.toISOString(),
       })),
+      copies: copies.map((c) => ({ id: c.id, status: c.status, projectName: c.project.name, projectSlug: c.project.slug, ticketKey: taskKey(c.project.keyPrefix, c.number) })),
+      shareTargets,
       users: users.map((u) => ({ id: u.id, name: u.name })),
       sprints,
       initialHolder: presenceMap.get(task.id) ?? null,
@@ -206,7 +224,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         fromClient: concern ? { via: concern.forwardedBy?.name ?? null } : null,
         assignees: task.assignees.map((a) => a.user.name),
         assigneeIds: task.assignees.map((a) => a.userId),
-        attachments: task.attachments.map((a) => ({
+        attachments: allAttachments.map((a) => ({
+          from: fromName(a.taskId),
           id: a.id,
           kind: a.kind,
           url: `/api/uploads/${a.storagePath}`,
@@ -242,7 +261,8 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         loggedAt: t.loggedAt.toISOString(),
         userName: t.user.name,
       })),
-      comments: task.comments.map((c) => ({
+      comments: allComments.map((c) => ({
+        from: fromName(c.taskId),
         id: c.id,
         body: c.body,
         createdAt: c.createdAt.toISOString(),
@@ -279,6 +299,8 @@ export default function TaskDetail({
   initialHolder,
   todayMinutes: initialTodayMinutes,
   canFlagMajor,
+  copies,
+  shareTargets,
 }: Props) {
   const fmt = useFormatDate();
   const router = useRouter();
@@ -346,6 +368,31 @@ export default function TaskDetail({
     setQuickAssigneeIds(initialTask.assigneeIds);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialTask.id]);
+
+  const [sharing, setSharing] = useState(false);
+
+  async function addToProject(projectId: string) {
+    setSharing(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/tasks/${task.id}/share`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to share ticket');
+        return;
+      }
+      // Reload the page's data so the new copy appears.
+      await router.replace(router.asPath);
+    } catch {
+      setError('Network error');
+    } finally {
+      setSharing(false);
+    }
+  }
 
   async function saveAssignees() {
     setSavingAssignees(true);
@@ -470,7 +517,8 @@ export default function TaskDetail({
   });
 
   async function deleteTicket() {
-    if (!window.confirm(`Delete "${task.name}"? This can't be undone.`)) return;
+    const sharedNote = copies.length > 0 ? ` Only this project's copy is deleted, along with the comments and files added here. ${copies.map((c) => c.projectName).join(', ')} keeps its own.` : '';
+    if (!window.confirm(`Delete "${task.name}"? This can't be undone.${sharedNote}`)) return;
     setDeleting(true);
     setError(null);
     try {
@@ -867,6 +915,29 @@ export default function TaskDetail({
             </div>
           </div>
 
+          {(copies.length > 0 || shareTargets.length > 0) && (
+            <div style={sharedBarStyle}>
+              {copies.length > 0 && (
+                <>
+                  <b>{[task.status, ...copies.map((c) => c.status)].every((s) => s === 'COMPLETED') ? 'Done in all projects' : 'Also in'}</b>
+                  {copies.map((c) => (
+                    <Link key={c.id} href={`/projects/${c.projectSlug}/tasks/${c.id}`} style={sprintChipStyle} title="Open this ticket in the linked project">
+                      {c.projectName} · {c.ticketKey} · {STATUS_LABELS[c.status]}
+                    </Link>
+                  ))}
+                  <span style={{ flexBasis: '100%', fontSize: 12, color: '#888' }}>
+                    Title, description, type, priority, severity, deadline, comments and files are shared. Status, assignees and sprint are separate.
+                  </span>
+                </>
+              )}
+              {shareTargets.map((p) => (
+                <button key={p.id} type="button" style={secondaryButtonStyle} disabled={sharing || editing} onClick={() => addToProject(p.id)} title={`Put this ticket on ${p.name} too`}>
+                  + Add to {p.name}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div style={tabBarStyle}>
             {TABS.filter((tab) => !(task.fromClient && tab === 'Sub tasks')).map((tab) => (
               <button
@@ -1068,6 +1139,7 @@ export default function TaskDetail({
                     <div key={c.id} style={{ fontSize: 14 }}>
                       <div style={{ fontSize: 12, color: '#888' }}>
                         <strong style={{ color: COLORS.ink }}>{c.authorName}</strong> · <DateTime value={c.createdAt} />
+                        {c.from && <> · from {c.from}</>}
                       </div>
                       <div style={{ whiteSpace: 'pre-wrap' }}>{c.body}</div>
                     </div>
@@ -1111,6 +1183,7 @@ export default function TaskDetail({
                         </span>
                       )}
                       {a.caption && <div style={{ fontSize: 12, color: '#666', marginTop: 2 }}>{a.caption}</div>}
+                      {a.from && <div style={{ fontSize: 12, color: '#888', marginTop: 2 }}>Added in {a.from}</div>}
                     </div>
                   ))}
                   {attachments.length === 0 && <p style={{ color: '#aaa', fontSize: 13, margin: 0 }}>No files yet.</p>}
@@ -1236,6 +1309,18 @@ const descriptionBodyStyle: CSSProperties = {
   color: COLORS.ink,
 };
 
+const sharedBarStyle: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: 8,
+  margin: '0 0 14px',
+  padding: '10px 12px',
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 8,
+  fontSize: 13,
+  color: COLORS.ink,
+};
 const tabBarStyle: CSSProperties = {
   display: 'flex',
   gap: 4,

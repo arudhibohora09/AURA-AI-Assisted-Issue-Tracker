@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
 import { notifyUsers } from '@/lib/notify';
+import { getCopies } from '@/lib/sharedTickets';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -45,6 +46,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     `${user.name} commented on "${task.name}"`,
     `/projects/${task.project.slug}/tasks/${task.id}`
   );
+
+  // The discussion is shared, so the other projects' people are told too, with a link to their own copy.
+  for (const copy of await getCopies(task)) {
+    const others = [copy.createdById, ...copy.assignees.map((a) => a.userId)].filter((userId) => !recipients.includes(userId));
+    await notifyUsers(others, user.id, 'COMMENT', `${user.name} commented on "${task.name}"`, `/projects/${copy.project.slug}/tasks/${copy.id}`);
+  }
 
   return res.status(201).json({
     comment: {

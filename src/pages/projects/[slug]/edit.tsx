@@ -12,6 +12,8 @@ import DateInput from '@/components/DateInput';
 type Props = {
   currentUser: { name: string; role: string };
   project: { slug: string; name: string; clientName: string; description: string; startDate: string; endDate: string };
+  /** Every other project; \`linked\` ones share tickets with this one. */
+  others: { id: string; name: string; linked: boolean }[];
 };
 
 export const getServerSideProps: GetServerSideProps<Props> = async (context) => {
@@ -24,8 +26,11 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   const project = await prisma.project.findUnique({ where: { slug } });
   if (!project) return { notFound: true };
 
+  const others = await prisma.project.findMany({ where: { id: { not: project.id } }, orderBy: { name: 'asc' }, select: { id: true, name: true, linkGroup: true } });
+
   return {
     props: {
+      others: others.map((o) => ({ id: o.id, name: o.name, linked: Boolean(project.linkGroup) && o.linkGroup === project.linkGroup })),
       currentUser: { name: session.user.name, role: session.user.role },
       project: {
         slug: project.slug,
@@ -39,7 +44,29 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   };
 };
 
-export default function EditProject({ currentUser, project }: Props) {
+export default function EditProject({ currentUser, project, others }: Props) {
+  const [linkedIds, setLinkedIds] = useState(others.filter((o) => o.linked).map((o) => o.id));
+  const [savingLinks, setSavingLinks] = useState(false);
+  const [linkMessage, setLinkMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function saveLinks() {
+    setSavingLinks(true);
+    setLinkMessage(null);
+    try {
+      const res = await fetch(`/api/projects/${project.slug}/links`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectIds: linkedIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setLinkMessage(res.ok ? { ok: true, text: 'Linked projects saved' } : { ok: false, text: data.error || 'Failed to save linked projects' });
+    } catch {
+      setLinkMessage({ ok: false, text: 'Network error' });
+    } finally {
+      setSavingLinks(false);
+    }
+  }
+
   const router = useRouter();
   const [name, setName] = useState(project.name);
   const [clientName, setClientName] = useState(project.clientName);
@@ -116,6 +143,28 @@ export default function EditProject({ currentUser, project }: Props) {
             </Link>
           </div>
         </form>
+
+        {others.length > 0 && (
+          <section style={{ marginTop: 32, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
+            <h2 style={{ color: COLORS.ink, fontSize: 16, margin: 0 }}>Linked projects</h2>
+            <p style={{ color: '#888', margin: 0 }}>
+              Link the projects that build the same product, such as its web app and mobile app. A ticket can then be put on both, with separate progress in each.
+              Unlinking stops new sharing; tickets already shared stay connected.
+            </p>
+            {others.map((o) => (
+              <label key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 8, color: COLORS.ink }}>
+                <input type="checkbox" checked={linkedIds.includes(o.id)} onChange={(e) => setLinkedIds((prev) => (e.target.checked ? [...prev, o.id] : prev.filter((x) => x !== o.id)))} />
+                {o.name}
+              </label>
+            ))}
+            {linkMessage && <p style={{ margin: 0, color: linkMessage.ok ? '#12805A' : COLORS.danger }} role="status">{linkMessage.text}</p>}
+            <div>
+              <button type="button" style={buttonStyle} disabled={savingLinks} onClick={saveLinks}>
+                {savingLinks ? 'Saving…' : 'Save linked projects'}
+              </button>
+            </div>
+          </section>
+        )}
       </div>
     </AppShell>
   );

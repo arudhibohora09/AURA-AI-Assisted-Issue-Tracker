@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { AI_MODEL, AI_VISION_MODEL, getOpenAiClient, isOpenAiConfigured } from '@/lib/openai';
 import { getCurrentUser } from '@/lib/auth';
-import { BUG_REPORT_SYSTEM_PROMPT, SCREENSHOT_ADDENDUM, buildBugReportUserPrompt, parseBugReport } from '@/lib/ai/bugReportPrompt';
+import { BUG_REPORT_SYSTEM_PROMPT, SCREENSHOT_ADDENDUM, buildBugReportUserPrompt, bugReportResponseFormat, parseBugReport } from '@/lib/ai/bugReportPrompt';
 
 // Screenshots arrive as small JPEG data URLs (the form shrinks them first), at most three.
 export const config = { api: { bodyParser: { sizeLimit: '12mb' } } };
@@ -49,8 +49,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // Screenshots need a model that can see; text-only notes keep using the normal model.
       model: withImages ? AI_VISION_MODEL : AI_MODEL,
       temperature: withImages ? 0.2 : 0.3,
-      max_tokens: withImages ? 1300 : 900,
-      response_format: { type: 'json_object' },
+      max_tokens: withImages ? 1500 : 1100,
+      response_format: bugReportResponseFormat(withImages),
       messages: [
         { role: 'system', content: withImages ? BUG_REPORT_SYSTEM_PROMPT + SCREENSHOT_ADDENDUM : BUG_REPORT_SYSTEM_PROMPT },
         {

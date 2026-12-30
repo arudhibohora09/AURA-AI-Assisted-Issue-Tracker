@@ -6,6 +6,7 @@ import { notifyUsers } from '@/lib/notify';
 import { normalizeStages, sprintDoneStatuses, sprintStages, STATUS_LABELS } from '@/lib/statusFlow';
 import { getStaffToNotify } from '@/lib/projectLeads';
 import { syncConcernAfterStatus } from '@/lib/concernSync';
+import { getCopies } from '@/lib/sharedTickets';
 
 const VALID_STATUSES = new Set<string>(Object.values(TaskStatus));
 
@@ -74,6 +75,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     message,
     `/projects/${task.project.slug}/tasks/${task.id}`
   );
+
+  // The people working the same ticket in a linked project hear when this side is done.
+  if (toStatus === 'COMPLETED' && task.status !== 'COMPLETED') {
+    for (const copy of await getCopies(task)) {
+      await notifyUsers(
+        copy.assignees.map((a) => a.userId),
+        user.id,
+        'STATUS_CHANGE',
+        `"${task.name}" is now completed on ${task.project.name}`,
+        `/projects/${copy.project.slug}/tasks/${copy.id}`
+      );
+    }
+  }
 
   // Sprint deadlines get no day-of scheduler in this app — the one push notification we
   // can fire reliably is "the sprint just finished," right when the last ticket lands.

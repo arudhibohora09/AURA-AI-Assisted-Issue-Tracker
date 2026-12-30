@@ -94,6 +94,16 @@ Other behaviour:
 
 ![Bugs list](screenshots/bugs-list.png)
 
+### Web and mobile: one ticket on linked projects
+
+Keep the web app and the mobile app as two projects, then link them (admin: **Edit project → Linked projects**).
+
+- **Raise once:** on the new-ticket form tick the other project under **Also add this ticket to**, or open an existing ticket and press **+ Add to …**.
+- **Separate progress:** each project has its own status, sprint, assignees and ticket key. Assignees carry over only if they are members of the other project.
+- **Shared content:** title, description, type, priority, severity, deadline, comments and files.
+- The board card shows where the other side is (for example `⇄ Mobile: In Progress`), and the ticket shows **Done in all projects** once every copy is completed.
+- Deleting a copy removes only that project's ticket, with the comments and files added there.
+
 ## 4. QA: steps to reproduce become a bug report
 
 QA does not have to format a report by hand.

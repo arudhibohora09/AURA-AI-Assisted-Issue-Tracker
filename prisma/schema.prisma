@@ -240,6 +240,8 @@ model Project {
   githubSecret String?
   /// Honour "#comment / #time / #done" commands in commit messages.
   smartCommits Boolean      @default(true)
+  /// Projects with the same value share tickets (e.g. a product's Web and Mobile projects).
+  linkGroup    String?
   /// The version the first production release gets (X.Y.Z.A). Can be changed until a release exists.
   startVersion String       @default("1.0.0.0")
   createdAt    DateTime     @default(now())
@@ -262,6 +264,8 @@ model Project {
   sprints          Sprint[]
   bdMessages       BdMessage[]
   documents        ProjectDocument[]
+
+  @@index([linkGroup])
 }
 
 /// A fixed-window body of work scoped to one project. Tasks opt into a sprint via
@@ -399,6 +403,8 @@ model Task {
   architecturalChange Boolean    @default(false)
   /// The release (version) this ticket shipped in, set when a production release is identified.
   releaseId        String?
+  /// Ties together the copies of one ticket in linked projects. See src/lib/sharedTickets.ts.
+  sharedId         String?
   createdById      String
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
@@ -419,6 +425,7 @@ model Task {
   devLinks      DevLink[]
   clientConcern ClientConcern?
 
+  @@unique([sharedId, projectId])
   @@index([parentTaskId])
   @@index([sprintId])
   @@index([releaseId])

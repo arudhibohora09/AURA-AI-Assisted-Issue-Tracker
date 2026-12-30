@@ -34,6 +34,8 @@ type TaskCard = {
   assignees: string[];
   assigneeIds: string[];
   presence: PresenceHolder;
+  /** Copies of this ticket in linked projects. */
+  linked: { projectName: string; status: TaskStatus }[];
 };
 
 const PRIORITY_RANK: Record<string, number> = { URGENT: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -109,6 +111,15 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
   const reverted = tasks.filter((t) => t.status === 'REVERTED').length;
   const inProgress = tasks.filter((t) => t.status !== 'COMPLETED' && t.status !== 'REVERTED').length;
 
+  // Where else each shared ticket lives, and how far along it is there.
+  const sharedIds = tasks.flatMap((t) => (t.sharedId ? [t.sharedId] : []));
+  const copies = sharedIds.length
+    ? await prisma.task.findMany({
+        where: { sharedId: { in: sharedIds }, projectId: { not: project.id } },
+        select: { sharedId: true, status: true, project: { select: { name: true } } },
+      })
+    : [];
+
   const presenceMap = await getActivePresence(tasks.map((t) => t.id));
   const allProjects = await prisma.project.findMany({ select: { name: true, slug: true }, orderBy: { name: 'asc' } });
 
@@ -162,6 +173,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async (context) => 
         assignees: t.assignees.map((a) => a.user.name),
         assigneeIds: t.assignees.map((a) => a.userId),
         presence: presenceMap.get(t.id) ?? null,
+        linked: copies.filter((c) => c.sharedId === t.sharedId).map((c) => ({ projectName: c.project.name, status: c.status })),
       })),
     },
   };
@@ -525,6 +537,11 @@ export default function ProjectBoard({ currentUser, project, allProjects, tasks:
                         </span>
                       )}
                       {task.isHalted && <span style={haltedTagStyle}>Halted</span>}
+                      {task.linked.map((l) => (
+                        <span key={l.projectName} style={{ ...typeTagStyle, background: l.status === 'COMPLETED' ? '#12805A' : '#6B7280' }} title={`Also in ${l.projectName}: ${STATUS_LABELS[l.status]}`}>
+                          ⇄ {l.projectName}: {STATUS_LABELS[l.status]}
+                        </span>
+                      ))}
                     </div>
                     {task.presence && task.presence.userId !== currentUser.id && (
                       <div style={presenceTagStyle} title={`Opened by ${task.presence.userName}`}>
