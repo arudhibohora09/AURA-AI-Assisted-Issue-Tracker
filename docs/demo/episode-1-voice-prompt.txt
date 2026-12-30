@@ -1,12 +1,12 @@
 Create a voice-over for a 89-second product demo video.
 
-LANGUAGE: Speak in everyday, conversational Nepali. Keep these words in English: aura, QA, AI, bug, ticket, Generate.
-PRONUNCIATION: "aura" is the English word, said "AW-ra".
-TONE: Fun, friendly, confident and clear, like showing a friend something cool. Start with "Hello" energy. Do not use "Namaste" or "Namaskar". No stiff or formal language.
+LANGUAGE: Clear, simple English.
+PRONUNCIATION: "aura" is said "AW-ra".
+TONE: Fun, friendly, confident and clear, like showing a friend something cool. Start with "Hello" energy.  No stiff or formal language.
 PACE: Natural, with a short pause between parts. Each part must fit inside its time slot.
 OUTPUT: One audio file, 1:29 long, with no background music.
 
-SCRIPT (say each part in Nepali, matching the meaning, not word for word):
+SCRIPT (say these words exactly, so they match the subtitles):
 
 [0:00 - 0:05] Hey there! Meet aura. No more reporting the same bug twice.
 [0:05 - 0:12] This is the project board: every ticket in one place. Found a bug? Hit New Ticket.
