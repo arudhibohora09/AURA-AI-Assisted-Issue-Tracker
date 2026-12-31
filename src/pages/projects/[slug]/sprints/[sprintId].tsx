@@ -9,7 +9,7 @@ import { requireUser } from '@/lib/auth';
 import { canManageSprints } from '@/lib/sprints';
 import { getSprintDeadlineStatus } from '@/lib/sprintStatus';
 import { daysUntil, getSprintMilestones } from '@/lib/sprintMilestones';
-import { normalizeStages, sprintDoneStatuses, sprintStages, STATUS_LABELS } from '@/lib/statusFlow';
+import { normalizeStages, sprintDoneStatuses, sprintStages, STATUS_ACCENTS, STATUS_LABELS } from '@/lib/statusFlow';
 import { COLORS } from '@/lib/theme';
 import { PriorityFlag, priorityEdge } from '@/components/PriorityFlag';
 import AppShell from '@/components/AppShell';
@@ -259,7 +259,7 @@ export default function SprintDetail({ currentUser, project, sprint, tasks: init
             body: JSON.stringify({ sprintId: sprint.id }),
           });
           const data = await res.json().catch(() => ({}));
-          return { id, ok: res.ok, status: data.task?.status as TaskStatus | undefined, error: data.error as string | undefined };
+          return { id, ok: res.ok, assignees: (data.task?.assignees ?? []) as string[], error: data.error as string | undefined };
         })
       );
       const okIds = new Set(results.filter((r) => r.ok).map((r) => r.id));
@@ -272,11 +272,12 @@ export default function SprintDetail({ currentUser, project, sprint, tasks: init
           id: t.id,
           number: t.number,
           name: t.name,
-          status: (results.find((r) => r.id === t.id)?.status ?? 'BACKLOG') as TaskStatus,
+          // Joining a sprint never changes a task's stage or who is on it.
+          status: t.status,
           priority: t.priority,
           taskType: t.taskType,
           storyPoints: t.storyPoints,
-          assignees: [],
+          assignees: results.find((r) => r.id === t.id)?.assignees ?? [],
         })),
       ]);
       setProjectTasks((prev) => prev.map((t) => (okIds.has(t.id) ? { ...t, sprintId: sprint.id, sprintName: sprint.name } : t)));
@@ -598,7 +599,8 @@ export default function SprintDetail({ currentUser, project, sprint, tasks: init
                     onChange={(e) => setPicked((prev) => (e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)))}
                   />
                   <span style={{ ...typeTagStyle, background: TYPE_COLORS[t.taskType] }}>{TYPE_LABELS[t.taskType]}</span>
-                  {note && <span style={{ fontSize: 11, color: '#888' }}>{note}</span>}
+                  <span style={{ fontSize: 11, fontWeight: 700, color: STATUS_ACCENTS[t.status] }}>{STATUS_LABELS[t.status]}</span>
+                  {note && note !== STATUS_LABELS[t.status] && <span style={{ fontSize: 11, color: '#888' }}>· {note}</span>}
                   <span style={{ flex: '1 1 100%', minWidth: 0, fontSize: 14, color: COLORS.ink, overflowWrap: 'anywhere' }}>
                     <span style={{ color: '#aaa' }}>#{t.number}</span> {t.name}
                   </span>
